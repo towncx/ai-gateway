@@ -923,6 +923,7 @@ const ICONS = {
   models: 'M4 4h16v16H4zM9.5 9.5h5v5h-5zM9.5 1.5v3M14.5 1.5v3M9.5 19.5v3M14.5 19.5v3M19.5 9.5h3M19.5 14.5h3M1.5 9.5h3M1.5 14.5h3',
   users: 'M16 20v-1.8a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4V20M9 3.5a3.6 3.6 0 1 0 0 7.2 3.6 3.6 0 0 0 0-7.2M22 20v-1.8a4 4 0 0 0-3-3.87M16 3.7a4 4 0 0 1 0 7.6',
   keys: 'M20.5 2.5l-2 2M14.8 8.2l3 3 4-4-3-3M12.4 11.6a5.3 5.3 0 1 1-7.5 7.5 5.3 5.3 0 0 1 7.5-7.5z',
+  chat: 'M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 20l1.1-5.4A8.5 8.5 0 1 1 21 11.5z',
   usage: 'M22 12h-4l-3 8.5L9 3.5 6 12H2',
   settings: 'M4 21v-6.5M4 10.5V3M12 21v-9M12 8V3M20 21v-4.5M20 12.5V3M1.5 14.5h5M9.5 8h5M17.5 16.5h5',
   sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6L4.2 4.2M19.8 19.8l-1.4-1.4M18.4 5.6l1.4-1.4M4.2 19.8l1.4-1.4M12 7.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z',
@@ -1242,6 +1243,7 @@ const VIEWS = [
   { id: 'models', label: '模型与定价', icon: 'models', group: '资源', title: '模型与定价', sub: '对外暴露的模型及计费单价' },
   { id: 'users', label: '用户', icon: 'users', group: '分发', title: '用户', sub: '下游用户与额度' },
   { id: 'keys', label: 'API 密钥', icon: 'keys', group: '分发', title: 'API 密钥', sub: '下游调用凭证' },
+  { id: 'chat', label: '测试 Chat', icon: 'chat', group: '分发', title: '测试 Chat', sub: '用真实 API Key 验证模型能否正常对话' },
   { id: 'settings', label: '设置', icon: 'settings', group: '系统', title: '设置', sub: '运行状态与接入方式' }
 ];
 
@@ -2732,6 +2734,9 @@ function userDialog(u, row) {
   ]), [el('button', { class: 'ghost', text: '取消', onclick: closeModal }), saveBtn]);
 }
 
+/** 签发密钥后跳到「测试 Chat」时临时带过去的明文，只存在于当前页面内存 */
+let pendingTestKey = '';
+
 async function issueKey(u) {
   let models;
   try { models = (await api('/models')).items; }
@@ -2796,7 +2801,14 @@ function showIssuedKey(userName, key) {
       el('pre', { class: 'code' }, el('code', { text: curl }))
     ])
   ]), [
-    el('div', { class: 'left' }, el('button', { class: 'ghost', text: '复制密钥', onclick: () => copyText(key, '密钥') })),
+    el('div', { class: 'left' }, [
+      el('button', { class: 'ghost', text: '复制密钥', onclick: () => copyText(key, '密钥') }),
+      el('button', { class: 'ghost', text: '去测试 Chat', onclick: () => {
+        pendingTestKey = key;
+        closeModal();
+        switchView('chat');
+      } })
+    ]),
     el('button', { class: 'ghost', text: '复制示例', onclick: () => copyText(curl, '调用示例') }),
     el('button', { class: 'primary', text: '我已保存', onclick: () => { closeModal(); render(); } })
   ], true);
@@ -2837,6 +2849,253 @@ viewHandlers.keys = async () => {
 
   wrap.appendChild(card);
   return { body: wrap, actions: [newKeyBtn] };
+};
+
+/**
+ * 测试 Chat：用真实下游 API Key 打 /v1/chat/completions，
+ * 验证鉴权、模型映射、渠道选路与上游对话是否端到端可用。
+ */
+viewHandlers.chat = async () => {
+  const data = await api('/models');
+  const modelIds = (data.items || []).filter((m) => m.enabled !== false).map((m) => m.id);
+
+  const f = {
+    key: el('input', { type: 'password', placeholder: 'sk-…（粘贴要测试的 API Key 明文）', autocomplete: 'off' }),
+    keyToggle: el('button', { class: 'ghost sm', type: 'button', text: '显示' }),
+    model: el('input', { list: 'chat-model-options', placeholder: '选择或输入模型 ID' }),
+    message: el('textarea', { rows: 3, placeholder: '输入测试消息…' }),
+    stream: el('input', { type: 'checkbox' }),
+    send: el('button', { class: 'primary', type: 'button', text: '发送测试' })
+  };
+  const datalist = el('datalist', { id: 'chat-model-options' },
+    modelIds.map((id) => el('option', { value: id })));
+  if (modelIds.length > 0) f.model.value = modelIds[0];
+  f.message.value = '你好，请只回复 OK';
+  if (pendingTestKey) {
+    f.key.value = pendingTestKey;
+    pendingTestKey = '';
+  }
+  f.keyToggle.addEventListener('click', () => {
+    const show = f.key.type === 'password';
+    f.key.type = show ? 'text' : 'password';
+    f.keyToggle.textContent = show ? '隐藏' : '显示';
+  });
+
+  const resultBox = el('div');
+  const historyBox = el('div', { class: 'stack', style: 'margin-top:14px' });
+  const history = [];
+
+  function resultCard(entry) {
+    const diag = [
+      'HTTP ' + (entry.status ?? '-'),
+      '耗时 ' + (entry.elapsed === null ? '-' : Math.round(entry.elapsed) + 'ms'),
+      entry.firstByte !== null ? '首字节 ' + Math.round(entry.firstByte) + 'ms' : null,
+      entry.channel ? '命中渠道 #' + entry.channel : null,
+      entry.attempts ? '尝试 ' + entry.attempts + ' 个渠道' : null,
+      entry.requestId ? 'Request ID ' + entry.requestId : null
+    ].filter(Boolean).join('　·　');
+
+    const body = [
+      el('div', { class: 'banner ' + (entry.ok ? 'ok' : 'err'), style: 'margin:0' }, [
+        el('span', { class: 'ico', text: entry.ok ? '✓' : '⚠' }),
+        el('div', {}, [
+          el('div', { style: 'font-weight:500', text: entry.ok ? '对话正常' : '对话失败' }),
+          el('div', { class: 'dim', style: 'margin-top:3px', text: diag })
+        ])
+      ])
+    ];
+    if (entry.ok) {
+      body.push(el('div', { class: 'field', style: 'margin-top:12px' }, [
+        el('label', { text: '模型回复' }),
+        el('pre', { class: 'code', style: 'white-space:pre-wrap;word-break:break-word;margin:0', text: entry.reply || '（空回复）' })
+      ]));
+      if (entry.usage) {
+        body.push(el('div', { class: 'hint', text:
+          '用量：prompt ' + (entry.usage.prompt_tokens ?? '-') +
+          ' / completion ' + (entry.usage.completion_tokens ?? '-') +
+          ' / total ' + (entry.usage.total_tokens ?? '-') +
+          (entry.usage.estimated ? '（估算）' : '') }));
+      }
+    } else {
+      body.push(el('pre', { class: 'code', style: 'white-space:pre-wrap;word-break:break-word;margin-top:12px', text: entry.error || '未知错误' }));
+    }
+    return el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h2', { text: '测试结果 · ' + entry.model }),
+        el('div', { class: 'dim', text: fmtTime(entry.ts) })
+      ]),
+      el('div', { class: 'stack' }, body)
+    ]);
+  }
+
+  function renderHistory() {
+    if (history.length === 0) { historyBox.replaceChildren(); return; }
+    historyBox.replaceChildren(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h2', { text: '本次会话记录' })]),
+      el('div', { class: 'stack' }, history.map((entry) =>
+        el('div', { class: 'inline', style: 'cursor:pointer;padding:6px 0;border-bottom:1px solid var(--border)',
+          onclick: () => resultBox.replaceChildren(resultCard(entry)) }, [
+          el('span', { class: 'tag ' + (entry.ok ? 'ok' : 'err'), text: entry.ok ? '成功' : '失败' }),
+          el('span', { class: 'mono', text: entry.model }),
+          el('span', { class: 'dim', text: entry.keyDisplay }),
+          el('div', { style: 'flex:1' }),
+          el('span', { class: 'dim', text: (entry.elapsed === null ? '-' : Math.round(entry.elapsed) + 'ms') + (entry.channel ? ' · #' + entry.channel : '') }),
+          el('span', { class: 'dim', text: fmtTime(entry.ts).slice(11, 19) })
+        ])
+      ))
+    ]));
+  }
+
+  async function readStream(body, onText) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '', text = '', usage = null, firstByte = null, rawAll = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (firstByte === null) firstByte = performance.now();
+      const chunk = decoder.decode(value, { stream: true });
+      rawAll += chunk;
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        let obj;
+        try { obj = JSON.parse(payload); } catch { continue; }
+        if (obj.error) throw new Error(obj.error.message || JSON.stringify(obj.error));
+        const choice = obj.choices && obj.choices[0];
+        const delta = choice && (choice.delta || choice.message);
+        let piece = '';
+        if (delta) {
+          if (typeof delta.content === 'string') piece = delta.content;
+          else if (Array.isArray(delta.content)) piece = delta.content.map((b) => b && b.text || '').join('');
+        }
+        if (piece) { text += piece; onText(text); }
+        if (obj.usage) usage = obj.usage;
+      }
+    }
+    // 少数上游忽略 stream=true 直接回整包 JSON，兜底提取回复，免得页面显示空
+    if (text === '' && rawAll.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(rawAll);
+        const msg = parsed.choices && parsed.choices[0] && parsed.choices[0].message;
+        if (msg) {
+          text = typeof msg.content === 'string' ? msg.content :
+            Array.isArray(msg.content) ? msg.content.map((b) => b && b.text || '').join('') : '';
+          usage = parsed.usage || null;
+        }
+      } catch {}
+    }
+    return { text, usage, firstByte };
+  }
+
+  f.send.addEventListener('click', async () => {
+    const key = f.key.value.trim();
+    const model = f.model.value.trim();
+    const content = f.message.value;
+    if (!key) { toast('请填写要测试的 API Key', 'err'); return; }
+    if (!model) { toast('请填写模型 ID', 'err'); return; }
+    if (!content.trim()) { toast('请填写测试消息', 'err'); return; }
+
+    const stream = f.stream.checked;
+    const t0 = performance.now();
+    const entry = {
+      ok: false, model, status: null, elapsed: null, firstByte: null,
+      channel: null, attempts: null, requestId: null,
+      reply: '', usage: null, error: '', stream, ts: Date.now(),
+      keyDisplay: key.length > 12 ? key.slice(0, 7) + '…' + key.slice(-4) : 'sk-…'
+    };
+    f.send.disabled = true;
+    f.send.textContent = '测试中…';
+    resultBox.replaceChildren(el('div', { class: 'card' }, [
+      el('div', { class: 'hint', text: '正在请求 ' + model + ' …' })
+    ]));
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 120000);
+    try {
+      const res = await fetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content }], stream }),
+        signal: ctrl.signal
+      });
+      entry.status = res.status;
+      entry.channel = res.headers.get('x-gateway-channel');
+      entry.attempts = res.headers.get('x-gateway-attempts');
+      entry.requestId = res.headers.get('x-request-id');
+      if (!res.ok) {
+        const raw = await res.text();
+        let message = raw.slice(0, 500);
+        try {
+          const parsed = JSON.parse(raw);
+          message = (parsed.error && (parsed.error.message || parsed.error.type)) || message;
+        } catch {}
+        entry.error = 'HTTP ' + res.status + '：' + message;
+      } else if (stream) {
+        const replyNode = el('div', { class: 'card', style: 'margin-top:12px' },
+          el('pre', { class: 'code', style: 'white-space:pre-wrap;word-break:break-word;margin:0' }));
+        resultBox.replaceChildren(replyNode);
+        const pre = $('pre', replyNode);
+        const out = await readStream(res.body, (text) => { pre.textContent = text; });
+        entry.reply = out.text;
+        entry.usage = out.usage;
+        entry.firstByte = out.firstByte === null ? null : out.firstByte - t0;
+        entry.ok = true;
+      } else {
+        const raw = await res.text();
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch { throw new Error('上游返回非 JSON：' + raw.slice(0, 300)); }
+        const choice = parsed.choices && parsed.choices[0];
+        const msg = choice && (choice.message || choice.delta);
+        entry.reply = msg && (typeof msg.content === 'string' ? msg.content :
+          Array.isArray(msg.content) ? msg.content.map((b) => b && b.text || '').join('') : '') || '';
+        entry.usage = parsed.usage || null;
+        entry.ok = true;
+      }
+    } catch (e) {
+      entry.error = ctrl.signal.aborted ? '请求超时（120s）' : (e.message || String(e));
+    } finally {
+      clearTimeout(timer);
+      entry.elapsed = performance.now() - t0;
+      f.send.disabled = false;
+      f.send.textContent = '发送测试';
+      history.unshift(entry);
+      if (history.length > 6) history.pop();
+      resultBox.replaceChildren(resultCard(entry));
+      renderHistory();
+    }
+  });
+
+  return el('div', { class: 'stack' }, [
+    datalist,
+    el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h2', { text: '发起一次真实对话' })]),
+      el('div', { class: 'card-note', text: '请求会带着你填写的 API Key 真实打到 /v1/chat/completions，完整走鉴权、模型映射、渠道选路与上游，可用于排查「模型不能用 / 报错 / 很慢」。密钥明文只保存在当前页面内存，不会入库。' }),
+      el('div', { class: 'field' }, [
+        el('label', { text: 'API Key' }),
+        el('div', { class: 'inline' }, [f.key, f.keyToggle])
+      ]),
+      el('div', { class: 'field' }, [
+        el('label', { text: '模型 ID' }),
+        f.model,
+        el('div', { class: 'hint', text: '从已启用模型里选，或手动输入其他模型名（可用来测试未登记模型是否透传）。' })
+      ]),
+      el('div', { class: 'field' }, [
+        el('label', { text: '测试消息' }),
+        f.message
+      ]),
+      el('label', { class: 'checkline', style: 'margin-bottom:14px' }, [
+        f.stream, el('span', { text: '流式输出（stream: true）' })
+      ]),
+      f.send
+    ]),
+    resultBox,
+    historyBox
+  ]);
 };
 
 function keyRow(k) {
