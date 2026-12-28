@@ -3,12 +3,14 @@
  * 而网络超时 / 5xx 会立刻拿到短冷却，不用等连续失败 3 次。
  */
 import { describe, expect, test } from 'bun:test';
+import { encryptSecret } from '../src/lib/crypto';
 import {
   AUTH_COOLDOWN_MS,
   DAILY_QUOTA_COOLDOWN_MS,
   RATE_LIMIT_COOLDOWN_MS,
   TRANSIENT_COOLDOWN_MS,
   classifyUpstreamError,
+  proxyRequest,
 } from '../src/lib/upstream';
 
 describe('classifyUpstreamError', () => {
@@ -76,5 +78,69 @@ describe('classifyUpstreamError', () => {
       });
     }
     expect(TRANSIENT_COOLDOWN_MS).toBe(30_000);
+  });
+});
+
+describe('proxyRequest / 失败原因透传', () => {
+  test('502 汇总每个渠道的真实错误，不再只显示「上游返回可重试错误」', async () => {
+    const key = 'test-encryption-key-1234567890';
+    const apiKeyEnc = await encryptSecret('sk-upstream', key);
+    const channel = {
+      id: 1,
+      name: 's1',
+      base_url: 'https://api.example.com',
+      api_key_enc: apiKeyEnc,
+      status: 'enabled',
+      priority: 0,
+      weight: 1,
+      allow_all_models: 1,
+      timeout_ms: 30_000,
+      capabilities: '',
+      extra_headers: '{}',
+      inject_usage: 1,
+      fail_count: 0,
+      cooldown_until: 0,
+    };
+    const env = {
+      ENCRYPTION_KEY: key,
+      DB: {
+        prepare(sql: string) {
+          return {
+            bind() {
+              return {
+                all: async () => ({
+                  results: sql.includes('FROM channels') ? [channel] : [],
+                }),
+                run: async () => ({ meta: { changes: 1 } }),
+              };
+            },
+          };
+        },
+      },
+    } as unknown as Parameters<typeof proxyRequest>[0];
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response('{"error":{"message":"The model does not exist on this provider"}}', {
+        status: 404,
+      })) as typeof fetch;
+    try {
+      await proxyRequest(env, {
+        model: 'some-model',
+        endpoint: '/chat/completions',
+        body: { messages: [{ role: 'user', content: 'hi' }] },
+        stream: false,
+      }).then(
+        () => { throw new Error('should have failed'); },
+        (err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          expect(message).toContain('HTTP 404');
+          expect(message).toContain('The model does not exist on this provider');
+          expect(message).not.toContain('上游返回可重试错误');
+        },
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

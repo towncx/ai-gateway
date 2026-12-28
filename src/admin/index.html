@@ -1864,7 +1864,9 @@ function channelRow(ch) {
         el('span', { class: 'ch-dot ' + st, title: stText[st] }),
         el('div', {}, [
           el('div', { class: 'ch-name-main', text: ch.name }),
-          preset ? el('div', { class: 'cell-sub', text: preset.name }) : null
+          preset ? el('div', { class: 'cell-sub', text: preset.name }) : null,
+          ch.last_error ? el('div', { class: 'cell-sub', style: 'color:var(--err);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
+            title: ch.last_error, text: '最近错误：' + String(ch.last_error).slice(0, 90) }) : null
         ])
       ])
     ]),

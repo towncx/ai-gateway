@@ -71,6 +71,17 @@ export interface ChannelCandidate {
   upstreamModel: string;
 }
 
+/**
+ * 渠道尝试失败，但已经完成故障记录 / 跳过归因。
+ *
+ * 只用来把真实原因带回 proxyRequest 汇总到 502 错误里，调用方不要重复 markChannelFailure。
+ */
+class ChannelAttemptFailed extends Error {
+  constructor(reason: string) {
+    super(reason);
+  }
+}
+
 // ---------------------------------------------------------------- 渠道选择
 
 /**
@@ -708,12 +719,15 @@ export async function proxyRequest(env: Env, opts: ProxyOptions): Promise<ProxyO
         await markChannelSuccess(env, channel);
         return { ...result, channel, upstreamModel, attempts, skipped };
       }
-      errors.push(`${channel.name}: 上游返回可重试错误`);
+      // null = 静默跳过（原因已记入 skipped，比如渠道没有该端点或协议不匹配）
     } catch (err) {
       if (err instanceof ApiError) throw err;
       const message = err instanceof Error ? err.message : String(err);
       errors.push(`${channel.name}: ${message}`);
-      await markChannelFailure(env, channel, message);
+      // ChannelAttemptFailed 已由 attemptChannel 记过故障或判定为协议跳过，不重复写库
+      if (!(err instanceof ChannelAttemptFailed)) {
+        await markChannelFailure(env, channel, message);
+      }
     }
   }
 
@@ -804,7 +818,7 @@ async function attemptChannel(
       : `网络错误: ${message}`;
     // 连接失败 / 响应头超时是确定性的瞬时故障，立刻短冷却，别让后续请求反复等满超时
     await markChannelFailure(env, channel, reason, TRANSIENT_COOLDOWN_MS);
-    return null;
+    throw new ChannelAttemptFailed(reason);
   }
   clearTimeout(deadlineTimer);
 
@@ -851,7 +865,7 @@ async function attemptChannel(
     if (verdict.action === 'failover') {
       // 渠道级故障（鉴权失效、欠费、限流、模型缺失、上游故障）：冷却并按需换下一个渠道
       await markChannelFailure(env, channel, message, verdict.cooldownMs);
-      return null;
+      throw new ChannelAttemptFailed(message);
     }
 
     // 调用方的问题（参数非法等）直接回传，避免在多个渠道上重复触发同样的失败
