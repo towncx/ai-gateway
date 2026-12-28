@@ -555,13 +555,12 @@ export function classifyUpstreamError(status: number, body: string): UpstreamVer
       kind: daily ? 'daily_quota' : 'rate_limit',
     };
   }
-  // 模型不存在（404）只换渠道不冷却；请求超时 / 上游 5xx 首次即短冷却
-  if (status === 404 || status === 408 || status >= 500) {
-    return {
-      action: 'failover',
-      cooldownMs: status === 404 ? 0 : TRANSIENT_COOLDOWN_MS,
-      kind: 'upstream',
-    };
+  // 模型不存在（404）只换渠道，不计入渠道熔断、不冷却；请求超时 / 上游 5xx 首次即短冷却
+  if (status === 404) {
+    return { action: 'failover', cooldownMs: 0, kind: 'model_missing' };
+  }
+  if (status === 408 || status >= 500) {
+    return { action: 'failover', cooldownMs: TRANSIENT_COOLDOWN_MS, kind: 'upstream' };
   }
   // 其余 4xx：只有明确指向渠道账号或限流时才冷却，否则一律视作调用方问题原样回传
   if (status >= 400 && status < 500) {
@@ -603,6 +602,27 @@ async function markChannelFailure(
       WHERE id = ?`,
   )
     .bind(cooldown, error.slice(0, 500), Date.now(), channel.id)
+    .run()
+    .catch(() => undefined);
+}
+
+/**
+ * 记录「上游不认这个模型」但不算渠道故障。
+ *
+ * 404 model_not_found 通常是某一个模型的映射错了或上游下线了该模型，渠道本身没坏。
+ * 若照常 fail_count + 1，连续三次不同模型的 404 就会把整个渠道冷却掉，
+ * 连带该渠道上本来正常的模型一起不可用（表现为「部分模型能用、部分不能用」）。
+ * 只刷新 last_error 供后台排查，不动 fail_count / cooldown_until。
+ */
+async function recordChannelModelMiss(
+  env: Env,
+  channel: ChannelRow,
+  error: string,
+): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE channels SET last_error = ?, updated_at = ? WHERE id = ?`,
+  )
+    .bind(error.slice(0, 500), Date.now(), channel.id)
     .run()
     .catch(() => undefined);
 }
@@ -733,7 +753,26 @@ export async function proxyRequest(env: Env, opts: ProxyOptions): Promise<ProxyO
 
   const detail = errors.join('; ') || '未知错误';
   const extra = skipped.length > 0 ? `；不接这次请求的渠道：${skipped.join('; ')}` : '';
-  throw upstreamError(`所有渠道均请求失败（尝试 ${attempts} 个渠道）：${detail}${extra}`, 502);
+  const hint = proxyFailureHint(errors);
+  throw upstreamError(`所有渠道均请求失败（尝试 ${attempts} 个渠道）：${detail}${extra}${hint}`, 502);
+}
+
+/** 按实际失败形态给一条可执行的排查提示，避免只堆状态码 */
+function proxyFailureHint(errors: string[]): string {
+  const hints: string[] = [];
+  if (errors.some((e) => /HTTP 404\b/.test(e))) {
+    hints.push(
+      '上游普遍报「模型不存在」：请核对渠道的模型映射 upstream_model 是否与上游 /v1/models 的 ID 完全一致（含大小写、日期后缀），或补齐映射后关闭「允许未登记的模型直接透传」，避免把下游别名原样发给上游。',
+    );
+  }
+  for (const code of [525, 526, 522, 521, 523, 524, 520]) {
+    if (errors.some((e) => e.includes(`HTTP ${code}:`))) {
+      const text = upstreamErrorHint(code);
+      if (text) hints.push(text);
+      break;
+    }
+  }
+  return hints.length > 0 ? `\n提示：${hints.join('\n提示：')}` : '';
 }
 
 async function attemptChannel(
@@ -839,7 +878,12 @@ async function attemptChannel(
 
   if (!upstream.ok) {
     const detail = await withBodyDeadline(() => safeText(upstream));
-    const message = `HTTP ${upstream.status}: ${detail.slice(0, 300)}`;
+    // 404 时把实际发出的模型名与目标地址一并带上（URL 的 query 已被 buildUpstreamUrl 清空，
+    // 不含密钥），便于区分「映射不对 / 拼错端点」与「上游 Key 无该模型权限」
+    const message =
+      upstream.status === 404
+        ? `HTTP 404（发出模型: ${upstreamModel}，地址: ${url}）: ${detail.slice(0, 300)}`
+        : `HTTP ${upstream.status}: ${detail.slice(0, 300)}`;
     const verdict = classifyUpstreamError(upstream.status, detail);
 
     // 路由降级：上游根本没有这个端点（404/405）时，换下一个渠道，而不是把渠道
@@ -863,8 +907,12 @@ async function attemptChannel(
     }
 
     if (verdict.action === 'failover') {
-      // 渠道级故障（鉴权失效、欠费、限流、模型缺失、上游故障）：冷却并按需换下一个渠道
-      await markChannelFailure(env, channel, message, verdict.cooldownMs);
+      // 模型不存在只记最近错误；其余渠道级故障（鉴权失效、欠费、限流、上游故障）冷却并换渠道
+      if (verdict.kind === 'model_missing') {
+        await recordChannelModelMiss(env, channel, message);
+      } else {
+        await markChannelFailure(env, channel, message, verdict.cooldownMs);
+      }
       throw new ChannelAttemptFailed(message);
     }
 

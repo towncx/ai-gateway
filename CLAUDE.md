@@ -50,7 +50,7 @@ docs/                ARCHITECTURE.md、API_KEY_MODEL_ACCESS.md
 ## 修改代码时的关键规则
 
 - **协议感知选路**：`channels.capabilities` 空格分隔 `chat / responses / anthropic`，空串等价 `chat`。能力只影响候选排序，不做硬筛；下游 chat / responses / messages 三个方向都能双向翻译。上游回「请改用 /v1/xxx」时由 `protocolMismatch` 识别并换渠道重试（`failover: protocolMismatch`），不要把它当普通 4xx 直接返回给客户端。
-- **错误分类决定容灾**：硬状态码 401/402/403、429 以及明确的欠费/限流文案属于**渠道**故障（冷却 + 换渠道）；其余 4xx 一律视作调用方问题原样回传，不能因宽泛关键词（裸 `quota`/`authentication`/`unauthor`）误冷却渠道。网络超时、流空闲超时与 408/5xx 首次即短冷却 30s，连续失败 3 次进入指数退避；`timeout_ms` 默认 30s，是「等响应头」与「流空闲」两个上限，不是总时长。
+- **错误分类决定容灾**：硬状态码 401/402/403、429 以及明确的欠费/限流文案属于**渠道**故障（冷却 + 换渠道）；其余 4xx 一律视作调用方问题原样回传，不能因宽泛关键词（裸 `quota`/`authentication`/`unauthor`）误冷却渠道。404 模型不存在只换渠道、仅记 `last_error`，不累加 `fail_count` 也不冷却；网络超时、流空闲超时与 408/5xx 首次即短冷却 30s，连续失败 3 次进入指数退避；`timeout_ms` 默认 30s，是「等响应头」与「流空闲」两个上限，不是总时长。
 - **计费口径**：优先上游 `usage`，缺失才字符估算并标 `estimated=1`；缓存命中单独计价（美元 / 1M token）。`reserveQuota` 的预扣值必须原样传到 `settleUsage` 的 `reservedUsd`，结算只补差额。失败请求也写 `usage_logs`，但连鉴权都没过的匿名请求不入库。
 - **API Key 模型授权**：`api_keys.allowed_models` 为 `NULL` 表示全部模型，JSON 数组表示白名单（`[]` 禁止全部）；不绕过模型停用、渠道可用性、额度等检查；越权返回 403 `model_not_allowed` 且不转发上游。
 - **D1 写入很贵**：单写者，每请求控制在 2~3 行写入；`last_used_at` 做 60 秒节流；零费用请求不写额度。缓存/会话/Responses 的 `store` 都只用内存，不引入 KV / R2 / DO。

@@ -2864,14 +2864,13 @@ viewHandlers.chat = async () => {
   const f = {
     key: el('input', { type: 'password', placeholder: 'sk-…（粘贴要测试的 API Key 明文）', autocomplete: 'off' }),
     keyToggle: el('button', { class: 'ghost sm', type: 'button', text: '显示' }),
-    model: el('input', { list: 'chat-model-options', placeholder: '选择或输入模型 ID' }),
+    model: el('select', {}, modelIds.length > 0
+      ? modelIds.map((id) => el('option', { value: id, text: id, selected: id === modelIds[0] }))
+      : [el('option', { value: '', text: '— 暂无已启用模型 —' })]),
     message: el('textarea', { rows: 3, placeholder: '输入测试消息…' }),
     stream: el('input', { type: 'checkbox' }),
     send: el('button', { class: 'primary', type: 'button', text: '发送测试' })
   };
-  const datalist = el('datalist', { id: 'chat-model-options' },
-    modelIds.map((id) => el('option', { value: id })));
-  if (modelIds.length > 0) f.model.value = modelIds[0];
   f.message.value = '你好，请只回复 OK';
   if (pendingTestKey) {
     f.key.value = pendingTestKey;
@@ -3000,7 +2999,7 @@ viewHandlers.chat = async () => {
     const model = f.model.value.trim();
     const content = f.message.value;
     if (!key) { toast('请填写要测试的 API Key', 'err'); return; }
-    if (!model) { toast('请填写模型 ID', 'err'); return; }
+    if (!model) { toast('请先选择一个模型', 'err'); return; }
     if (!content.trim()) { toast('请填写测试消息', 'err'); return; }
 
     const stream = f.stream.checked;
@@ -3073,7 +3072,6 @@ viewHandlers.chat = async () => {
   });
 
   return el('div', { class: 'stack' }, [
-    datalist,
     el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h2', { text: '发起一次真实对话' })]),
       el('div', { class: 'card-note', text: '请求会带着你填写的 API Key 真实打到 /v1/chat/completions，完整走鉴权、模型映射、渠道选路与上游，可用于排查「模型不能用 / 报错 / 很慢」。密钥明文只保存在当前页面内存，不会入库。' }),
@@ -3084,7 +3082,7 @@ viewHandlers.chat = async () => {
       el('div', { class: 'field' }, [
         el('label', { text: '模型 ID' }),
         f.model,
-        el('div', { class: 'hint', text: '从已启用模型里选，或手动输入其他模型名（可用来测试未登记模型是否透传）。' })
+        el('div', { class: 'hint', text: '从已启用模型中选择；要测其他模型请先在「模型与定价」里启用或登记。' })
       ]),
       el('div', { class: 'field' }, [
         el('label', { text: '测试消息' }),
