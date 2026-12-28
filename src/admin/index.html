@@ -2068,7 +2068,7 @@ function channelDialog(ch, row) {
     api_key: el('input', { type: 'password', placeholder: isEdit ? '留空表示不修改现有密钥' : 'sk-…' }),
     priority: el('input', { type: 'number', value: String(ch ? ch.priority : 0) }),
     weight: el('input', { type: 'number', value: String(ch ? ch.weight : 1) }),
-    timeout_ms: el('input', { type: 'number', value: String(ch ? ch.timeout_ms : 120000) }),
+    timeout_ms: el('input', { type: 'number', value: String(ch ? ch.timeout_ms : 30000) }),
     status: el('select', {}, [
       el('option', { value: 'enabled', text: '启用', selected: !ch || ch.status === 'enabled' }),
       el('option', { value: 'disabled', text: '停用', selected: Boolean(ch) && ch.status === 'disabled' })
@@ -2088,6 +2088,20 @@ function channelDialog(ch, row) {
     extra_headers: el('textarea', { rows: 3, placeholder: '{ "HTTP-Referer": "https://example.com" }' }),
     mapping: el('textarea', { rows: 8 })
   };
+
+  const protocolWarn = el('div', { class: 'banner warn hidden', style: 'margin-top:8px' }, [
+    el('span', { class: 'ico', text: '⚠' }),
+    el('div', { text: '仅原生协议不含 chat 能力：普通 /v1/chat/completions 请求会被改写到 Responses / Messages 端点并做双向翻译，多轮对话与工具调用更容易因消息角色或参数差异报错，延迟也更高。若上游同时提供 /v1/chat/completions，请改选「Responses + Chat」或「Claude + Chat」；只有确认上游确实不支持 chat 时才选仅原生。' })
+  ]);
+  function renderProtocolWarn() {
+    if (f.protocol.value === 'responses' || f.protocol.value === 'anthropic') {
+      protocolWarn.classList.remove('hidden');
+    } else {
+      protocolWarn.classList.add('hidden');
+    }
+  }
+  f.protocol.addEventListener('change', renderProtocolWarn);
+  renderProtocolWarn();
 
   const insecureHttp = ch ? Boolean(ch.allow_insecure_http) : false;
 
@@ -2239,6 +2253,7 @@ function channelDialog(ch, row) {
     el('div', { class: 'field' }, [
       el('label', { text: '上游协议' }),
       f.protocol,
+      protocolWarn,
       el('div', { class: 'hint', text: '这个上游提供哪种协议。选原生（Responses / Claude）时对应端点原样转发，认证方式也自动切换（Claude 用 x-api-key）；选组合时各走原生、没列的走 chat。默认 Chat Completions。若选错，网关看到上游提示「请改用 /v1/responses 或 /v1/messages」会自动再走一次原生。' })
     ]),
 
@@ -2274,7 +2289,7 @@ function channelDialog(ch, row) {
         el('div', { class: 'field' }, [
           el('label', { text: '超时（毫秒）' }),
           f.timeout_ms,
-          el('div', { class: 'hint', text: '等响应头的上限，以及流式响应中两次数据之间的空闲上限（不是请求总时长，长回答不会被它截断）。上游模型上下文很大、首字节很慢时调大。' })
+          el('div', { class: 'hint', text: '默认 30 秒：等响应头的上限，以及流式响应中两次数据之间的空闲上限（不是请求总时长，长回答不会被它截断）。超时或上游 5xx 会立刻短冷却 30 秒并切换渠道；上游首字节很慢时可调大。' })
         ]),
           el('div', { class: 'field' }, [el('label', { text: '状态' }), f.status])
         ]),
@@ -2313,7 +2328,7 @@ function channelDialog(ch, row) {
       base_url: f.base_url.value.trim(),
       priority: Number(f.priority.value || 0),
       weight: Number(f.weight.value || 1),
-      timeout_ms: Number(f.timeout_ms.value || 120000),
+      timeout_ms: Number(f.timeout_ms.value || 30000),
       status: f.status.value,
       allow_all_models: f.allow_all_models.checked,
       allow_insecure_http: insecureHttp,

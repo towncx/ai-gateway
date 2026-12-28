@@ -395,9 +395,18 @@ function chatContentBlocks(content: unknown): Json[] {
  * 一一对应地搬：system/developer → system、assistant.tool_calls → tool_use 块、
  * role=tool → user 里的 tool_result 块、max_tokens 缺省补 4096（Messages 必填）、
  * stop → stop_sequences、functions 工具 → input_schema 工具。
+ *
+ * Chat Completions 允许连续多条同角色消息（尤其多个 role=tool 的结果），而
+ * Anthropic Messages 要求 user / assistant 严格交替，因此相邻同角色消息必须合并
+ * 到同一条消息的 content 块数组里，否则原生端点直接 400。
  */
 export function toAnthropicRequest(body: Json, upstreamModel: string): Json {
-  const messages: Json[] = [];
+  const merged: Array<{ role: 'user' | 'assistant'; content: Json[] }> = [];
+  const push = (role: 'user' | 'assistant', blocks: Json[]): void => {
+    const last = merged[merged.length - 1];
+    if (last && last.role === role) last.content.push(...blocks);
+    else merged.push({ role, content: blocks });
+  };
   const systemParts: string[] = [];
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
 
@@ -410,16 +419,13 @@ export function toAnthropicRequest(body: Json, upstreamModel: string): Json {
       continue;
     }
     if (role === 'tool') {
-      messages.push({
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: str(raw.tool_call_id),
-            content: chatContentText(raw.content),
-          },
-        ],
-      });
+      push('user', [
+        {
+          type: 'tool_result',
+          tool_use_id: str(raw.tool_call_id),
+          content: chatContentText(raw.content),
+        },
+      ]);
       continue;
     }
     if (role === 'assistant') {
@@ -435,13 +441,21 @@ export function toAnthropicRequest(body: Json, upstreamModel: string): Json {
           input: parseArguments(str(fn.arguments)),
         });
       }
-      if (blocks.length === 0) blocks.push({ type: 'text', text: '' });
-      messages.push({ role: 'assistant', content: blocks });
+      push('assistant', blocks);
       continue;
     }
-    const blocks = chatContentBlocks(raw.content);
-    messages.push({ role: 'user', content: blocks.length > 0 ? blocks : [{ type: 'text', text: '' }] });
+    push('user', chatContentBlocks(raw.content));
   }
+
+  // Messages 要求首条必须是 user；合并后若不是，补一条空 user 占位
+  const first = merged[0];
+  if (first && first.role !== 'user') {
+    merged.unshift({ role: 'user', content: [{ type: 'text', text: '' }] });
+  }
+  const messages: Json[] = merged.map((m) => ({
+    role: m.role,
+    content: m.content.length > 0 ? m.content : [{ type: 'text', text: '' }],
+  }));
 
   const out: Json = {
     model: upstreamModel,

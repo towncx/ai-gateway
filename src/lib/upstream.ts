@@ -9,7 +9,8 @@
  *   * 候选 = 有该模型映射的渠道 ∪ 开启 allow_all_models 的渠道
  *   * 按 priority 降序分组，组内按 weight 加权随机
  *   * 命中 4xx 客户端错误直接回传；网络错误与 429/5xx/404 换下一个渠道重试
- *   * 连续失败 3 次进入指数退避熔断，避免持续打挂掉的渠道
+ *   * 网络超时与 5xx 首次失败即短冷却 30s；连续失败 3 次进入指数退避熔断，
+ *     避免持续打挂掉的渠道
  *
  * 超时语义：渠道的 timeout_ms 是「等待响应头」的上限，以及流式响应中「两次数据之间」
  * 的空闲上限，**不是**请求总时长 —— 上限卡总时长会把长流式输出拦腰截断（断流）。
@@ -62,6 +63,8 @@ function linePayloadAt(text: string, at: number): string | null {
 const BREAKER_THRESHOLD = 3;
 const BREAKER_BASE_MS = 60_000;
 const BREAKER_MAX_MS = 10 * 60_000;
+/** 网络超时 / 5xx 等瞬时故障：首次即短冷却，不等连续失败 3 次 */
+export const TRANSIENT_COOLDOWN_MS = 30_000;
 
 export interface ChannelCandidate {
   channel: ChannelRow;
@@ -493,11 +496,20 @@ export const DAILY_QUOTA_COOLDOWN_MS = 6 * 3600_000;
 /** 普通限流：冷却几分钟即可 */
 export const RATE_LIMIT_COOLDOWN_MS = 2 * 60_000;
 
-/** 渠道级故障的特征文案（跨平台，含中文平台） */
+/**
+ * 渠道级故障的特征文案（跨平台，含中文平台）。
+ *
+ * 只匹配「明确指向渠道密钥 / 账户 / 欠费」的组合词，不再收 `unauthor`、
+ * `authentication`、`quota` 这类裸词 —— 普通 400 参数错误里经常出现它们，
+ * 一旦命中就会被误冷却 2 分钟到 6 小时，进而造成大面积「没有可用渠道」。
+ */
 const AUTH_FAIL_RE =
-  /api[_ -]?key.*(not valid|invalid)|invalid.*api[_ -]?key|unauthor|permission denied|authentication|arrearage|overdue|insufficient.*(balance|credit|fund|quota)|exceeded your current quota|account.*(suspend|disabled|not in good standing)|欠费|余额不足|已欠费|账户.*(停用|冻结|禁用|异常)|密钥.*(无效|错误|失效)/i;
-/** 限流 / 配额类文案 */
-const QUOTA_RE = /quota|rate.?limit|too many requests|resource.?exhausted|throttl|限流|频率|请求过快/i;
+  /invalid[_\s-]*(api[_\s-]?key|access[_\s-]?token|credential|secret)|(api[_\s-]?key|access[_\s-]?token|credential)[^\n]{0,40}(not valid|invalid|incorrect|expired|revoked|disabled|missing)|unauthorized[^\n]{0,40}(api[_\s-]?key|token|credential|access)|authentication[_\s-]*(failed|error|invalid)|insufficient[_\s-]*(balance|credit|funds)|arrearage|overdue|account[^\n]{0,30}(suspend|disabled|not in good standing)|欠费|余额不足|账户[^\n]{0,20}(停用|冻结|禁用|异常)|(api[_\s-]?key|密钥)[^\n]{0,20}(无效|错误|失效|过期)|鉴权失败|认证失败/i;
+/** 限流 / 渠道级配额：不收裸 `quota`，避免「上下文/token 配额」被当成渠道限流 */
+const QUOTA_RE =
+  /rate[_\s-]?limit|too many requests|throttl|requests? per (minute|second|hour|day)|insufficient[_\s-]?quota|quota[_\s-]*(exceeded|depleted|exhausted)|resource[_\s-]?exhausted|触发限流|请求过于频繁|请求过快|频率超限|配额(耗尽|不足)/i;
+/** 400 里属于调用方参数 / 上下文超限的文案，即便带 quota 也不该冷却渠道 */
+const CALLER_LIMIT_RE = /context|max[_\s-]?tokens|prompt|\btoken\b|length|too long|input|output|上下文|长度|超长/i;
 /** 按天（而非按分钟）的配额 */
 const DAILY_QUOTA_RE = /per[\s-]?day|daily|\bRPD\b|requests? per day|每天|每日|按天|当天/i;
 
@@ -520,13 +532,11 @@ export type UpstreamVerdict =
 export function classifyUpstreamError(status: number, body: string): UpstreamVerdict {
   const text = (body || '').slice(0, 2000);
 
-  if (AUTH_FAIL_RE.test(text)) {
-    return { action: 'failover', cooldownMs: AUTH_COOLDOWN_MS, kind: 'channel_auth' };
-  }
+  // 硬状态码优先：不被响应体里的宽泛文案带偏（例如 500 正文中提到 authentication）
   if (status === 401 || status === 403 || status === 402) {
     return { action: 'failover', cooldownMs: AUTH_COOLDOWN_MS, kind: 'channel_auth' };
   }
-  if (status === 429 || QUOTA_RE.test(text)) {
+  if (status === 429) {
     const daily = DAILY_QUOTA_RE.test(text);
     return {
       action: 'failover',
@@ -534,9 +544,27 @@ export function classifyUpstreamError(status: number, body: string): UpstreamVer
       kind: daily ? 'daily_quota' : 'rate_limit',
     };
   }
-  // 模型不存在 / 超时 / 上游故障：换渠道，冷却交给指数退避
+  // 模型不存在（404）只换渠道不冷却；请求超时 / 上游 5xx 首次即短冷却
   if (status === 404 || status === 408 || status >= 500) {
-    return { action: 'failover', cooldownMs: 0, kind: 'upstream' };
+    return {
+      action: 'failover',
+      cooldownMs: status === 404 ? 0 : TRANSIENT_COOLDOWN_MS,
+      kind: 'upstream',
+    };
+  }
+  // 其余 4xx：只有明确指向渠道账号或限流时才冷却，否则一律视作调用方问题原样回传
+  if (status >= 400 && status < 500) {
+    if (AUTH_FAIL_RE.test(text)) {
+      return { action: 'failover', cooldownMs: AUTH_COOLDOWN_MS, kind: 'channel_auth' };
+    }
+    if (QUOTA_RE.test(text) && !CALLER_LIMIT_RE.test(text)) {
+      const daily = DAILY_QUOTA_RE.test(text);
+      return {
+        action: 'failover',
+        cooldownMs: daily ? DAILY_QUOTA_COOLDOWN_MS : RATE_LIMIT_COOLDOWN_MS,
+        kind: daily ? 'daily_quota' : 'rate_limit',
+      };
+    }
   }
   return { action: 'return', kind: 'caller' };
 }
@@ -774,7 +802,8 @@ async function attemptChannel(
     const reason = timedOut
       ? `等待响应头超时（${channel.timeout_ms}ms）`
       : `网络错误: ${message}`;
-    await markChannelFailure(env, channel, reason);
+    // 连接失败 / 响应头超时是确定性的瞬时故障，立刻短冷却，别让后续请求反复等满超时
+    await markChannelFailure(env, channel, reason, TRANSIENT_COOLDOWN_MS);
     return null;
   }
   clearTimeout(deadlineTimer);
@@ -836,7 +865,9 @@ async function attemptChannel(
 
   if (opts.stream) {
     // 空闲看门狗沿用渠道的 timeout_ms：含义从「总时长」变成「多久没有数据」
-    return streamResponse(upstream, channel.timeout_ms, target.endpoint);
+    return streamResponse(upstream, channel.timeout_ms, target.endpoint, (reason) => {
+      void markChannelFailure(env, channel, reason, TRANSIENT_COOLDOWN_MS);
+    });
   }
   return withBodyDeadline(() => jsonResponse(upstream, opts.model, target.endpoint));
 }
@@ -927,6 +958,7 @@ function streamResponse(
   upstream: Response,
   idleMs: number,
   endpoint: string,
+  onIdleTimeout?: (reason: string) => void,
 ): Omit<ProxyOutcome, 'channel' | 'upstreamModel' | 'attempts'> {
   const collector = new SSEUsageCollector();
   let settled = false;
@@ -968,6 +1000,7 @@ function streamResponse(
       idleTimer = undefined;
       const reason = `上游 ${idleMs}ms 无数据，网关已中断本次流式响应`;
       settle(reason);
+      onIdleTimeout?.(reason);
       const err = new Error(reason);
       try {
         controller?.error(err);

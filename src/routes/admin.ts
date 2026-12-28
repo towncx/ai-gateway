@@ -479,7 +479,7 @@ async function parseChannelInput(body: Record<string, unknown>): Promise<Channel
     weight: asNumber(body.weight, 'weight', { min: 1, max: 1000, fallback: 1 }),
     allow_all_models: asBool(body.allow_all_models, false) ? 1 : 0,
     allow_insecure_http: allowInsecureHttp ? 1 : 0,
-    timeout_ms: asNumber(body.timeout_ms, 'timeout_ms', { min: 1000, max: 600_000, fallback: 120_000 }),
+    timeout_ms: asNumber(body.timeout_ms, 'timeout_ms', { min: 1000, max: 600_000, fallback: 30_000 }),
     extra_headers: asJsonObjectString(body.extra_headers, 'extra_headers'),
     inject_usage: asBool(body.inject_usage, true) ? 1 : 0,
     capabilities: parseCapabilities(

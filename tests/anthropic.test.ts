@@ -15,6 +15,7 @@ import {
   chatStreamToAnthropic,
   chatToAnthropicMessage,
   extractAnthropicUsage,
+  toAnthropicRequest,
   toAnthropicUsage,
   validateMessagesBody,
 } from '../src/lib/anthropic';
@@ -304,5 +305,60 @@ describe('其它', () => {
     expect(body.type).toBe('error');
     expect((body.error as Record<string, unknown>).type).toBe('rate_limit_error');
     expect((body.error as Record<string, unknown>).message).toBe('太频繁了');
+  });
+});
+
+describe('toAnthropicRequest / 消息合并', () => {
+  test('连续 user 与多个 role=tool 合并成一条 user，tool_result 顺序保留', () => {
+    const out = toAnthropicRequest(
+      {
+        model: 'claude-sonnet-4-5',
+        messages: [
+          { role: 'user', content: '查一下天气' },
+          {
+            role: 'assistant',
+            content: '',
+            tool_calls: [
+              { id: 'call_1', function: { name: 'weather', arguments: '{"city":"SZ"}' } },
+              { id: 'call_2', function: { name: 'weather', arguments: '{"city":"SH"}' } },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'call_1', content: '晴 28℃' },
+          { role: 'tool', tool_call_id: 'call_2', content: '多云 26℃' },
+          { role: 'user', content: '谢谢' },
+        ],
+      },
+      'claude-sonnet-4-5-20250929',
+    );
+    expect(out.model).toBe('claude-sonnet-4-5-20250929');
+    const messages = out.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(messages[0].content).toEqual([{ type: 'text', text: '查一下天气' }]);
+    expect(messages[1].content.map((b) => b.type)).toEqual(['tool_use', 'tool_use']);
+    expect(messages[2].content).toEqual([
+      { type: 'tool_result', tool_use_id: 'call_1', content: '晴 28℃' },
+      { type: 'tool_result', tool_use_id: 'call_2', content: '多云 26℃' },
+      { type: 'text', text: '谢谢' },
+    ]);
+  });
+
+  test('连续 assistant 合并为一个消息，且首条 assistant 前补空 user', () => {
+    const out = toAnthropicRequest(
+      {
+        messages: [
+          { role: 'assistant', content: '第一段' },
+          { role: 'assistant', content: '第二段' },
+          { role: 'user', content: '继续' },
+        ],
+      },
+      'claude-sonnet-4-5-20250929',
+    );
+    const messages = out.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(messages[0].content).toEqual([{ type: 'text', text: '' }]);
+    expect(messages[1].content).toEqual([
+      { type: 'text', text: '第一段' },
+      { type: 'text', text: '第二段' },
+    ]);
   });
 });
