@@ -1991,32 +1991,19 @@ function channelDialog(ch, row) {
     allow_all_models: el('input', { type: 'checkbox', checked: Boolean(ch && ch.allow_all_models) }),
     inject_usage: el('input', { type: 'checkbox', checked: !ch || Boolean(ch.inject_usage) }),
     protocol: el('select', {}, [
-      el('option', { value: 'chat', text: 'Chat Completions（/v1/chat/completions）— 默认', selected: protocolOf(ch) === 'chat' }),
-      el('option', { value: 'responses', text: 'Responses 原生（/v1/responses）', selected: protocolOf(ch) === 'responses' }),
-      el('option', { value: 'anthropic', text: 'Claude 原生（/v1/messages）', selected: protocolOf(ch) === 'anthropic' }),
-      el('option', { value: 'both', text: 'Responses + Chat（Responses 走原生，Chat 走 chat）', selected: protocolOf(ch) === 'both' }),
-      el('option', { value: 'anthropic-chat', text: 'Claude + Chat（Claude 走原生，Chat 走 chat）', selected: protocolOf(ch) === 'anthropic-chat' }),
-      el('option', { value: 'anthropic-responses', text: 'Claude + Responses', selected: protocolOf(ch) === 'anthropic-responses' }),
-      el('option', { value: 'full', text: '三种都支持（Claude / Responses / Chat 各自原生）', selected: protocolOf(ch) === 'full' })
+      el('option', { value: 'chat', text: 'Chat（默认标记）', selected: protocolOf(ch) === 'chat' }),
+      el('option', { value: 'responses', text: 'Responses（仅标记）', selected: protocolOf(ch) === 'responses' }),
+      el('option', { value: 'anthropic', text: 'Anthropic（仅标记）', selected: protocolOf(ch) === 'anthropic' }),
+      el('option', { value: 'both', text: 'Responses + Chat（仅标记）', selected: protocolOf(ch) === 'both' }),
+      el('option', { value: 'anthropic-chat', text: 'Anthropic + Chat（仅标记）', selected: protocolOf(ch) === 'anthropic-chat' }),
+      el('option', { value: 'anthropic-responses', text: 'Anthropic + Responses（仅标记）', selected: protocolOf(ch) === 'anthropic-responses' }),
+      el('option', { value: 'full', text: 'Chat + Responses + Anthropic（仅标记）', selected: protocolOf(ch) === 'full' })
     ]),
     register_models: el('input', { type: 'checkbox', checked: true }),
     extra_headers: el('textarea', { rows: 3, placeholder: '{ "HTTP-Referer": "https://example.com" }' }),
     mapping: el('textarea', { rows: 8 })
   };
 
-  const protocolWarn = el('div', { class: 'banner warn hidden', style: 'margin-top:8px' }, [
-    el('span', { class: 'ico', text: '⚠' }),
-    el('div', { text: '仅原生协议不含 chat 能力：普通 /v1/chat/completions 请求会被改写到 Responses / Messages 端点并做双向翻译，多轮对话与工具调用更容易因消息角色或参数差异报错，延迟也更高。若上游同时提供 /v1/chat/completions，请改选「Responses + Chat」或「Claude + Chat」；只有确认上游确实不支持 chat 时才选仅原生。' })
-  ]);
-  function renderProtocolWarn() {
-    if (f.protocol.value === 'responses' || f.protocol.value === 'anthropic') {
-      protocolWarn.classList.remove('hidden');
-    } else {
-      protocolWarn.classList.add('hidden');
-    }
-  }
-  f.protocol.addEventListener('change', renderProtocolWarn);
-  renderProtocolWarn();
 
   const insecureHttp = ch ? Boolean(ch.allow_insecure_http) : false;
 
@@ -2168,8 +2155,7 @@ function channelDialog(ch, row) {
     el('div', { class: 'field' }, [
       el('label', { text: '上游协议' }),
       f.protocol,
-      protocolWarn,
-      el('div', { class: 'hint', text: '这个上游提供哪种协议。选原生（Responses / Claude）时对应端点原样转发，认证方式也自动切换（Claude 用 x-api-key）；选组合时各走原生、没列的走 chat。默认 Chat Completions。若选错，网关看到上游提示「请改用 /v1/responses 或 /v1/messages」会自动再走一次原生。' })
+      el('div', { class: 'hint', text: '这个上游提供哪种协议的能力标记，仅作展示与备注，不影响转发 —— 本网关只对外提供 OpenAI chat 协议，所有渠道一律按 /v1/chat/completions 原样透传。选 Chat 或留空即可（默认）。' })
     ]),
 
     el('div', { class: 'divider' }),

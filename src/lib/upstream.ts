@@ -789,8 +789,8 @@ async function attemptChannel(
   bodyCache: Map<string, string>,
   skipped: string[],
 ): Promise<Omit<ProxyOutcome, 'channel' | 'upstreamModel' | 'attempts'> | null> {
-  // 端点与请求体由调用方（或路由解析器）决定：/v1/responses 在支持它的渠道上原样转发，
-  // 在不支持的渠道上降级成 /v1/chat/completions 的请求体，响应由调用方再翻译回去。
+  // 端点与请求体由调用方（或路由解析器）决定：本网关只对外提供 OpenAI chat，
+  // 一律原样转发到上游 chat 端点，不做 Responses / Anthropic 协议翻译或降级。
   const target: RouteTarget | null = opts.route
     ? opts.route({
         channel,

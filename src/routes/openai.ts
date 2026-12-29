@@ -265,7 +265,7 @@ export async function handleProxy(
  * Chat Completions 端点的渠道路由。
  *
  * 本网关只对外提供 OpenAI chat 协议，因此不管渠道后台声明了什么能力
- * （capabilities 字段仅作排序偏好与展示），一律把请求原样转发到上游 chat 端点。
+ * （capabilities 字段仅作后台展示），一律把请求原样转发到上游 chat 端点。
  */
 function chatRoute(endpoint: string): (ctx: RouteContext) => RouteTarget | null {
   return (ctx) => ({ endpoint, body: ctx.body, injectUsage: true });

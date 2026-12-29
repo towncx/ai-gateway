@@ -59,10 +59,10 @@ export interface ChannelRow {
   extra_headers: string;
   inject_usage: number;
   /**
-   * 渠道支持的协议能力，空格分隔（`responses` / `chat`）。
+   * 渠道支持的协议能力标记，空格分隔（`responses` / `anthropic` / `chat`）。
    *
    * 空串表示「只有 chat/completions」—— 与升级前所有渠道的行为一致。
-   * 声明 `responses` 的渠道会被 /v1/responses 原样转发；没声明的走网关内翻译。
+   * 本网关只对外提供 OpenAI chat，该字段仅作后台展示，不影响转发或路由。
    */
   capabilities: string;
   cooldown_until: number;
