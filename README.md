@@ -1,6 +1,6 @@
 # AI Gateway
 
-跑在 Cloudflare Workers 上的 AI 聚合网关：把多个 OpenAI 兼容上游聚合成一个入口，对外提供标准 OpenAI 协议，自带多用户密钥、精确计费、额度控制和可视化管理后台。
+跑在 Cloudflare Workers 上的 AI 聚合网关：把多个 OpenAI 兼容上游聚合成一个入口，对外提供标准 OpenAI 协议，自带多用户密钥和可视化管理后台。
 
 ## API Key 模型限制（本地修改版）
 
@@ -34,7 +34,7 @@
 
 1. 数据表由部署命令自动建好（迁移是增量的，重复执行没有副作用）
 2. 打开 `/admin`，用 `ADMIN_TOKEN` 登录
-3. 按「上游渠道 → 模型与定价 → 用户 → API 密钥」的顺序把站点配起来
+3. 按「上游渠道 → 模型 → 用户 → API 密钥」的顺序把站点配起来
 
 ---
 
@@ -55,9 +55,9 @@
 - **Claude / Anthropic 协议**：`/v1/messages`（含 `stream` 事件流与 `/v1/messages/count_tokens`）。渠道原生支持就透传（自动改用 `x-api-key` + `anthropic-version` 认证），否则翻译到 chat 协议再合成 Anthropic 事件流 —— Claude Code、Cline、Anthropic SDK 改个 `base_url` 就能接入
 - **协议自动选路 + 双向翻译**：同一个模型挂在「只会 Responses」「只会 Messages」「只会 chat」的多个上游上时，网关按下游端点自动挑能力匹配的渠道先试；被迫跨协议时两个方向都翻（chat 请求 → 原生上游也能跑，原生响应 → chat.completion 回给客户端）。上游回「请改用 /v1/xxx」时自动换渠道重试，最终报错里列出每个被跳过的渠道及原因
 - **多上游 + 25 家预设**：一个适配器覆盖所有 OpenAI 兼容平台，填地址和 Key 就能用
-- **调度与容灾**：优先级 + 加权随机；失败自动换渠道；上游鉴权失效 / 欠费 / 限流按响应体识别并冷却；连续失败熔断
-- **精确计费**：优先用上游 `usage`，流式自动注入 `include_usage`；缺失时按字符估算并标记；缓存命中单独计价
-- **多用户**：用户 → 密钥两级，各自独立的额度 / RPM / 有效期；按实际用量结算，不做预扣
+- **调度与容灾**：优先级 + 加权随机；失败自动换渠道；上游鉴权失效 / 限流按响应体识别并冷却；连续失败熔断
+- **用量统计**：优先用上游 `usage`，流式自动注入 `include_usage`；缺失时按字符估算并标记，仅写入请求日志
+- **多用户**：用户 → 密钥两级，各自独立的有效期与模型授权；网关不计费、不设额度或 RPM 限制
 - **密钥加密**：渠道 API Key 以 AES-256-GCM 加密后入库，后台不回显明文
 - **零额外依赖**：只用一个 D1，不使用 KV / R2 / Durable Objects
 
@@ -159,7 +159,7 @@ npx wrangler secret put ENCRYPTION_KEY
 
 ### 部署期：不用配任何东西
 
-D1 库由 `npm run deploy` 自动查找/创建，库 ID 缓存在 `.wrangler/d1.json`。其余配置（渠道、模型定价、用户、密钥、站点名称等）都从后台改，存在 D1 里。
+D1 库由 `npm run deploy` 自动查找/创建，库 ID 缓存在 `.wrangler/d1.json`。其余配置（渠道、模型、用户、密钥、站点名称等）都从后台改，存在 D1 里。
 
 ## 目录
 
@@ -171,4 +171,4 @@ docs/            架构文档
 wrangler.jsonc   Worker 配置（不含 D1 库 ID）
 ```
 
-架构、调度规则、计费口径、容量上限、数据维护、安全建议见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+架构、调度规则、用量统计、容量上限、数据维护、安全建议见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

@@ -1,6 +1,4 @@
-/** 计费：按模型单价换算金额，并在上游未返回用量时做保守估算 */
-
-import type { ModelRow } from '../types.js';
+/** 用量统计：提取与估算 token 数，仅用于请求日志，不做金额换算 */
 
 export interface TokenUsage {
   promptTokens: number;
@@ -58,7 +56,7 @@ const SAMPLE_LIMIT = SAMPLE_CHARS * 4;
  *
  * 上游未返回 usage 时（部分平台的流式响应、部分自建网关）无法精确得知用量，
  * 这里按字符构成粗略折算：CJK 字符约 1 token，其余约 4 字符 1 token。
- * 该结果仅用于额度扣减，会在 usage_logs.estimated 中标记，便于事后核对。
+ * 结果会在 usage_logs.estimated 中标记，便于事后核对。
  *
  * 超过 25 万字符的文本（通常是 1M 级上下文的请求体）改为抽样外推：全文精确扫描要花
  * 4ms 以上 CPU，而这条路径本身就是估算。抽样取前 6.4 万字符的比例再按长度外推 ——
@@ -191,8 +189,7 @@ export function extractUsage(usage: unknown): TokenUsage | null {
   const prompt = num(u.prompt_tokens ?? u.input_tokens);
   const completion = num(u.completion_tokens ?? u.output_tokens);
   const total = num(u.total_tokens) || prompt + completion;
-  // 有些上游只回 total_tokens、不给 prompt/completion 拆分，此时无法计价。返回 null 走
-  // 估算兜底；否则会被判定为「非估算」，按 0 token 算出 0 费用
+  // 有些上游只回 total_tokens、不给 prompt/completion 拆分：返回 null 走估算兜底
   if (prompt === 0 && completion === 0) return null;
 
   const details = (u.prompt_tokens_details ?? u.input_tokens_details) as
@@ -218,29 +215,6 @@ export function extractUsage(usage: unknown): TokenUsage | null {
 function num(v: unknown): number {
   const n = typeof v === 'number' ? v : Number(v);
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
-}
-
-/**
- * 计算金额（美元）。单价单位为美元 / 1M token。
- *
- * 输入部分按是否命中缓存分别计价：命中走 cache_hit_price，未命中走 prompt_price。
- * cache_hit_price 为 null 表示不区分缓存，此时命中部分也按 prompt_price 计
- * ——这样未配置缓存价的模型行为与加入本功能之前完全一致。
- */
-export function computeCost(model: ModelRow | null, usage: TokenUsage): number {
-  if (!model) return 0;
-
-  const cached = Math.min(usage.cachedTokens, usage.promptTokens);
-  const uncached = Math.max(0, usage.promptTokens - cached);
-  const cachePrice = model.cache_hit_price ?? model.prompt_price;
-
-  const cost =
-    (uncached / 1_000_000) * model.prompt_price +
-    (cached / 1_000_000) * cachePrice +
-    (usage.completionTokens / 1_000_000) * model.completion_price;
-
-  // 保留 8 位小数，避免浮点尾数在累加时扩散
-  return Math.round(cost * 1e8) / 1e8;
 }
 
 /** 从非流式响应体里提取模型返回的文本，用于估算 token */

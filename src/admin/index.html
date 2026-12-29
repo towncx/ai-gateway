@@ -680,14 +680,13 @@
     .t-channels th:nth-child(4), .t-channels td:nth-child(4),
     .t-channels th:nth-child(5), .t-channels td:nth-child(5),
     .t-models th:nth-child(2), .t-models td:nth-child(2),
-    .t-models th:nth-child(7), .t-models td:nth-child(7),
-    .t-models th:nth-child(8), .t-models td:nth-child(8),
+    .t-models th:nth-child(4), .t-models td:nth-child(4),
+    .t-models th:nth-child(5), .t-models td:nth-child(5),
     .t-users th:nth-child(1), .t-users td:nth-child(1),
-    .t-users th:nth-child(5), .t-users td:nth-child(5),
     .t-keys th:nth-child(3), .t-keys td:nth-child(3),
-    .t-keys th:nth-child(8), .t-keys td:nth-child(8),
+    .t-keys th:nth-child(7), .t-keys td:nth-child(7),
     .t-logs th:nth-child(4), .t-logs td:nth-child(4),
-    .t-logs th:nth-child(7), .t-logs td:nth-child(7) { display:none; }
+    .t-logs th:nth-child(6), .t-logs td:nth-child(6) { display:none; }
   }
   @media (max-width:600px) {
     .topbar { padding:9px 12px; gap:8px; min-height:52px; }
@@ -785,31 +784,19 @@
     .table-wrap .t-channels .mapping-chip { max-width:100%; font-size:11px; }
     .table-wrap .t-channels td:nth-child(6) .inline { flex:1; min-width:0; gap:6px; }
 
-    .table-wrap .t-models tr { grid-template-columns:repeat(6,minmax(0,1fr)); }
-    .table-wrap .t-models td:nth-child(1) { grid-area:1 / 1 / 2 / 5; }
-    .table-wrap .t-models td:nth-child(3) { grid-area:1 / 5 / 2 / 7; justify-self:end; }
-    .table-wrap .t-models td:nth-child(2) { grid-area:2 / 1 / 3 / 7; }
-    .table-wrap .t-models td:nth-child(4) { grid-area:3 / 1 / 4 / 3; }
-    .table-wrap .t-models td:nth-child(5) { grid-area:3 / 3 / 4 / 5; }
-    .table-wrap .t-models td:nth-child(6) { grid-area:3 / 5 / 4 / 7; }
-    .table-wrap .t-models td:nth-child(7) { grid-area:4 / 1 / 5 / 4; }
-    .table-wrap .t-models td:nth-child(8) { grid-area:4 / 4 / 5 / 7; }
-    .table-wrap .t-models td:nth-child(9) { grid-area:5 / 1 / 6 / 7; }
+    .table-wrap .t-models tr { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    .table-wrap .t-models td:nth-child(1) { grid-area:1 / 1 / 2 / 3; }
+    .table-wrap .t-models td:nth-child(3) { grid-area:1 / 3 / 2 / 4; justify-self:end; }
+    .table-wrap .t-models td:nth-child(2) { grid-area:2 / 1 / 3 / 4; }
+    .table-wrap .t-models td:nth-child(4) { grid-area:3 / 1 / 4 / 2; }
+    .table-wrap .t-models td:nth-child(5) { grid-area:3 / 2 / 4 / 3; }
+    .table-wrap .t-models td:nth-child(6) { grid-area:3 / 3 / 4 / 4; }
     .table-wrap .t-models td:nth-child(1)::before,
     .table-wrap .t-models td:nth-child(3)::before { content:none; }
-    .table-wrap .t-models td:nth-child(4)::before { content:'输入'; }
-    .table-wrap .t-models td:nth-child(5)::before { content:'缓存'; }
-    .table-wrap .t-models td:nth-child(6)::before { content:'输出'; }
-    .table-wrap .t-models td:nth-child(7)::before { content:'近 7 天'; }
-    .table-wrap .t-models td:nth-child(8)::before { content:'命中率'; }
-    .table-wrap .t-models td:nth-child(4),
-    .table-wrap .t-models td:nth-child(5),
-    .table-wrap .t-models td:nth-child(6) {
-      flex-direction:column; align-items:flex-start; gap:1px;
-      font-size:12px; font-weight:550;
-    }
+    .table-wrap .t-models td:nth-child(4)::before { content:'近 7 天'; }
+    .table-wrap .t-models td:nth-child(5)::before { content:'命中率'; }
     .table-wrap .t-models .cell-main { font-size:12.5px; overflow-wrap:anywhere; }
-    .table-wrap .t-models td:nth-child(9) .inline { flex:1; min-width:0; gap:6px; }
+    .table-wrap .t-models td:nth-child(6) .inline { flex:1; min-width:0; gap:6px; }
     .model-filter input { flex:1 1 100% !important; max-width:none !important; }
     .model-filter .spacer { display:none; }
     .scroll-y .t-logs td { display:block; }
@@ -928,7 +915,6 @@ const ICONS = {
   moon: 'M20.6 14.9A8.6 8.6 0 0 1 9.1 3.4a8.6 8.6 0 1 0 11.5 11.5z',
   auto: 'M3 4.5h18v11H3zM8.5 20h7M12 15.5V20',
   zap: 'M13 2 4 14h7l-1 8 9-12h-7z',
-  coin: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5v9M14.6 9.6a3 3 0 0 0-5.2 1.5c0 2.4 5.2 1.4 5.2 3.8a3 3 0 0 1-5.2 1.5',
   stack: 'M12 3 3 7.5 12 12l9-4.5zM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5',
   check: 'M20 6 9 17l-5-5',
   warn: 'M12 3 2.5 20h19L12 3zM12 9.5v4.5M12 17.5h.01',
@@ -1032,15 +1018,6 @@ async function copyText(text, label) {
 }
 
 const int = (v) => Number(v || 0).toLocaleString('en-US');
-function usd(v) {
-  const n = Number(v || 0);
-  if (n === 0) return '$0';
-  if (n < 0.000001) return '$' + n.toExponential(2);
-  return '$' + n.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
-}
-const usdShort = (v) => '$' + Number(v || 0).toFixed(4);
-const round2 = (v) => Math.round(Number(v || 0) * 100) / 100;
-const usdPrice = (v) => '$' + Number(v || 0).toFixed(2);
 
 function parseMerged(meta) {
   if (!meta) return null;
@@ -1238,8 +1215,8 @@ function findProvider(base) {
 const VIEWS = [
   { id: 'overview', label: '概览', icon: 'overview', group: '', title: '概览', sub: '运行状况与用量统计' },
   { id: 'channels', label: '上游渠道', icon: 'channels', group: '资源', title: '上游渠道', sub: '聚合的各个上游平台与路由策略' },
-  { id: 'models', label: '模型与定价', icon: 'models', group: '资源', title: '模型与定价', sub: '对外暴露的模型及计费单价' },
-  { id: 'users', label: '用户', icon: 'users', group: '分发', title: '用户', sub: '下游用户与额度' },
+  { id: 'models', label: '模型', icon: 'models', group: '资源', title: '模型', sub: '对外暴露的模型' },
+  { id: 'users', label: '用户', icon: 'users', group: '分发', title: '用户', sub: '下游用户' },
   { id: 'keys', label: 'API 密钥', icon: 'keys', group: '分发', title: 'API 密钥', sub: '下游调用凭证' },
   { id: 'chat', label: '测试 Chat', icon: 'chat', group: '分发', title: '测试 Chat', sub: '用真实 API Key 验证模型能否正常对话' },
   { id: 'settings', label: '设置', icon: 'settings', group: '系统', title: '设置', sub: '运行状态与接入方式' }
@@ -1425,8 +1402,8 @@ const SKELETONS = {
       ]),
       el('div', { class: 'sk', style: 'width:60%;height:12px;margin-bottom:14px' }),
       skeletonTable('t-models', [
-        ['22%', '模型 ID'], ['12%', '显示名'], ['9%', '状态'], ['11%', '输入 / 1M'],
-        ['11%', '缓存命中 / 1M'], ['11%', '输出 / 1M'], ['10%', '近 7 天'], ['11%', '命中率 7d'], ['11%', '操作']
+        ['28%', '模型 ID'], ['16%', '显示名'], ['9%', '状态'], ['15%', '近 7 天'],
+        ['14%', '命中率 7d'], ['18%', '操作']
       ], 5)
     ])
   ]),
@@ -1439,8 +1416,7 @@ const SKELETONS = {
       ]),
       el('div', { class: 'sk', style: 'width:66%;height:12px;margin-bottom:14px' }),
       skeletonTable('t-users', [
-        ['16%', 'ID'], ['20%', '名称'], ['10%', '状态'], ['22%', '已用 / 额度'],
-        ['10%', 'RPM'], ['10%', '密钥'], ['12%', '操作']
+        ['16%', 'ID'], ['24%', '名称'], ['12%', '状态'], ['28%', '密钥'], ['20%', '操作']
       ], 5)
     ])
   ]),
@@ -1453,8 +1429,8 @@ const SKELETONS = {
       ]),
       el('div', { class: 'sk', style: 'width:70%;height:12px;margin-bottom:14px' }),
       skeletonTable('t-keys', [
-        ['20%', '密钥'], ['12%', '用户'], ['12%', '备注'], ['9%', '状态'],
-        ['17%', '已用 / 额度'], ['9%', 'RPM'], ['12%', '最后使用'], ['12%', '操作']
+        ['18%', '密钥'], ['12%', '用户'], ['11%', '备注'], ['14%', '模型范围'],
+        ['10%', '状态'], ['15%', '最后使用'], ['20%', '操作']
       ], 5)
     ])
   ]),
@@ -1658,8 +1634,7 @@ viewHandlers.overview = async () => {
     metric('Token', int(r.tokens), '未命中输入 ' + int(Math.max(0, r.prompt_tokens - r.cached_tokens)), 'stack'),
     metric('缓存命中率', (r.cache_hit_rate * 100).toFixed(1) + '%',
       int(r.cached_tokens) + ' / ' + int(r.prompt_tokens) + ' 输入 token 命中',
-      'coin', r.cache_hit_rate > 0 ? 'ok' : ''),
-    metric('费用', usdShort(r.cost), days > 1 ? '日均 ' + usdShort(r.cost / days) : null, 'coin'),
+      'stack', r.cache_hit_rate > 0 ? 'ok' : ''),
     metric('渠道 / 模型', d.totals.channels + ' / ' + d.totals.models, healthSub,
       'channels', h.cooling > 0 ? 'warn' : ''),
     metric('用户 / 密钥', d.totals.users + ' / ' + d.totals.keys, null, 'users')
@@ -1680,7 +1655,7 @@ viewHandlers.overview = async () => {
         el('span', { class: 'ico', text: '⚠' }),
         el('div', {}, [
           el('div', { style: 'font-weight:500', text: '还没有登记任何模型，下游暂时无法调用' }),
-          el('div', { class: 'dim', style: 'margin-top:3px', text: '前往「模型与定价」登记，或在编辑渠道时勾选「同时把这些模型登记到模型与定价」。' })
+          el('div', { class: 'dim', style: 'margin-top:3px', text: '前往「模型」页登记，或在编辑渠道时勾选「同时把这些模型登记到模型」。' })
         ])
       ]),
       el('button', { class: 'primary', text: '去登记模型', onclick: () => switchView('models') })
@@ -1691,11 +1666,11 @@ viewHandlers.overview = async () => {
     el('div', { class: 'card-head' }, [
       el('h2', { text: '请求趋势' }),
       el('div', { class: 'spacer' }),
-      el('span', { class: 'dim', text: '近 ' + days + ' 天 · 合计 ' + int(r.requests) + ' 次请求 · ' + usdShort(r.cost) })
+      el('span', { class: 'dim', text: '近 ' + days + ' 天 · 合计 ' + int(r.requests) + ' 次请求' })
     ])
   ]);
   if (d.daily.length === 0) {
-    trend.appendChild(emptyState('所选区间内没有请求记录', '下游发起调用后，这里会显示每日请求量与费用。'));
+    trend.appendChild(emptyState('所选区间内没有请求记录', '下游发起调用后，这里会显示每日请求量与 token 消耗。'));
   } else {
     trend.appendChild(el('div', { class: 'chart-block' }, [
       el('div', { class: 'chart-title', text: '每日请求趋势（按模型）' }),
@@ -1741,7 +1716,7 @@ viewHandlers.overview = async () => {
     logCard.appendChild(el('div', { class: 'scroll-y' }, el('table', { class: 't-logs' }, [
       el('thead', {}, el('tr', {}, [
         el('th', { text: '时间' }), el('th', { text: '用户' }), el('th', { text: '模型' }), el('th', { text: '渠道' }),
-        el('th', { text: 'Token' }), el('th', { text: '费用' }), el('th', { text: '耗时' }), el('th', { text: '状态' })
+        el('th', { text: 'Token' }), el('th', { text: '耗时' }), el('th', { text: '状态' })
       ])),
       el('tbody', {}, logs.items.map((l) => {
         const m = parseMerged(l.meta);
@@ -1772,7 +1747,6 @@ viewHandlers.overview = async () => {
             l.estimated ? el('span', { class: 'tag warn', style: 'margin-left:6px', text: '估算', title: '上游未返回 usage，按字符数估算' }) : null,
             l.stream ? el('span', { class: 'tag off', style: 'margin-left:6px', text: '流式' }) : null
           ]),
-          el('td', { text: usd(l.cost_usd) }),
           el('td', { class: 'dim', text: latency + 'ms' }),
           el('td', {}, m
             ? (m.errors > 0
@@ -1802,13 +1776,12 @@ function distributionCol(title, rows, nameCell) {
   }
   col.appendChild(el('div', { class: 'table-wrap' }, el('table', {}, [
     el('thead', {}, el('tr', {}, [
-      el('th', { text: '名称' }), el('th', { text: '请求' }), el('th', { text: 'Token' }), el('th', { text: '费用' })
+      el('th', { text: '名称' }), el('th', { text: '请求' }), el('th', { text: 'Token' })
     ])),
     el('tbody', {}, rows.map((r) => el('tr', {}, [
       el('td', { class: 'mono' }, nameCell(r)),
       el('td', { text: int(r.requests) }),
-      el('td', { text: int(r.tokens) }),
-      el('td', { text: usdShort(r.cost) })
+      el('td', { text: int(r.tokens) })
     ])))
   ])));
   return col;
@@ -2219,7 +2192,7 @@ function channelDialog(ch, row) {
     ]),
     el('label', { class: 'checkline', style: 'margin-bottom:14px' }, [
       f.register_models,
-      el('span', { text: '同时把这些模型登记到「模型与定价」（单价先填 0，之后可调整）' })
+      el('span', { text: '同时把这些模型登记到「模型」页' })
     ]),
 
     el('details', { class: 'sec' }, [
@@ -2237,7 +2210,7 @@ function channelDialog(ch, row) {
         ]),
         el('div', { class: 'stack', style: 'margin-bottom:13px' }, [
           el('label', { class: 'checkline' }, [f.allow_all_models, el('span', { text: '允许未登记的模型直接透传（适合聚合平台，便于临时接入新模型）' })]),
-          el('label', { class: 'checkline' }, [f.inject_usage, el('span', { text: '流式请求自动加上 include_usage 以便精确计费（推荐开启）' })])
+          el('label', { class: 'checkline' }, [f.inject_usage, el('span', { text: '流式请求自动加上 include_usage 以便记录精确 token 用量（推荐开启）' })])
         ]),
         el('div', { class: 'field' }, [
           el('label', { text: '附加请求头（JSON）' }),
@@ -2337,8 +2310,7 @@ viewHandlers.models = async () => {
   }
 
   const card = el('div', { class: 'card' }, [
-    el('div', { class: 'card-head' }, [el('h2', { text: '对外模型（' + d.items.length + '）' })]),
-    el('div', { class: 'card-note', text: '单价用于额度扣减，单位为美元 / 100 万 token。设为 0 表示不产生费用。' })
+    el('div', { class: 'card-head' }, [el('h2', { text: '对外模型（' + d.items.length + '）' })])
   ]);
 
   card.dataset.total = String(d.items.length);
@@ -2381,7 +2353,6 @@ viewHandlers.models = async () => {
   card.appendChild(el('div', { class: 'table-wrap' }, el('table', { class: 't-models' }, [
     el('thead', {}, el('tr', {}, [
       el('th', { text: '模型 ID' }), el('th', { text: '显示名' }), el('th', { text: '状态' }),
-      el('th', { text: '输入 / 1M' }), el('th', { text: '缓存命中 / 1M' }), el('th', { text: '输出 / 1M' }),
       el('th', { text: '近 7 天' }), el('th', { text: '命中率 7d' }), el('th', { text: '操作' })
     ])),
     tbody
@@ -2400,11 +2371,6 @@ function modelRow(m) {
       m.enabled = next ? 1 : 0;
       return modelRow(m);
     })),
-    el('td', { text: usdPrice(m.prompt_price) }),
-    el('td', {}, m.cache_hit_price === null
-      ? el('span', { class: 'dim', text: '同输入价', title: '未单独设置缓存命中价，命中部分按输入单价计' })
-      : el('span', { text: usdPrice(m.cache_hit_price) })),
-    el('td', { text: usdPrice(m.completion_price) }),
     el('td', { text: int(m.requests_7d) }),
     el('td', {}, m.prompt_tokens_7d > 0
       ? el('span', {
@@ -2435,23 +2401,8 @@ function modelDialog(m, row) {
     id: el('input', { placeholder: 'deepseek-chat', value: m ? m.id : '', disabled: isEdit }),
     display_name: el('input', { value: m ? m.display_name : '' }),
     description: el('input', { value: m ? m.description : '' }),
-    prompt_price: el('input', { type: 'number', step: '0.01', value: String(m ? round2(m.prompt_price) : 0) }),
-    cache_hit_price: el('input', {
-      type: 'number', step: '0.01', placeholder: '留空 = 与输入同价',
-      value: m && m.cache_hit_price !== null && m.cache_hit_price !== undefined ? String(round2(m.cache_hit_price)) : ''
-    }),
-    completion_price: el('input', { type: 'number', step: '0.01', value: String(m ? round2(m.completion_price) : 0) }),
     enabled: el('input', { type: 'checkbox', checked: !m || Boolean(m.enabled) })
   };
-
-  [f.prompt_price, f.cache_hit_price, f.completion_price].forEach((input) => {
-    input.addEventListener('input', () => {
-      const v = input.value;
-      const dot = v.indexOf('.');
-      if (!v || dot < 0 || v.length - dot - 1 <= 2) return;
-      input.value = v.slice(0, dot + 3);
-    });
-  });
 
   const saveBtn = el('button', { class: 'primary', text: '保存' });
   saveBtn.addEventListener('click', async () => {
@@ -2459,9 +2410,6 @@ function modelDialog(m, row) {
     const payload = {
       display_name: f.display_name.value.trim(),
       description: f.description.value.trim(),
-      prompt_price: round2(f.prompt_price.value),
-      cache_hit_price: f.cache_hit_price.value.trim() === '' ? null : round2(f.cache_hit_price.value),
-      completion_price: round2(f.completion_price.value),
       enabled: f.enabled.checked
     };
     saveBtn.disabled = true;
@@ -2485,12 +2433,6 @@ function modelDialog(m, row) {
       el('div', { class: 'field' }, [el('label', { text: '显示名' }), f.display_name])
     ]),
     el('div', { class: 'field' }, [el('label', { text: '描述' }), f.description]),
-    el('div', { class: 'row', style: 'margin-bottom:6px' }, [
-      el('div', { class: 'field' }, [el('label', { text: '输入单价（美元 / 1M token，缓存未命中）' }), f.prompt_price]),
-      el('div', { class: 'field' }, [el('label', { text: '缓存命中单价（美元 / 1M token）' }), f.cache_hit_price]),
-      el('div', { class: 'field' }, [el('label', { text: '输出单价（美元 / 1M token）' }), f.completion_price])
-    ]),
-    el('div', { class: 'hint', style: 'margin-bottom:13px', text: '命中的输入 token 按缓存价计，其余按输入价计。留空表示不区分缓存（与输入同价）；填 0 表示命中部分免费。DeepSeek 等平台命中价约为未命中的 1/10，建议填真实值，否则命中越多越会高估成本。' }),
     el('label', { class: 'checkline' }, [f.enabled, el('span', { text: '启用该模型' })])
   ]), [el('button', { class: 'ghost', text: '取消', onclick: closeModal }), saveBtn]);
 }
@@ -2503,22 +2445,21 @@ viewHandlers.users = async () => {
   if (d.items.length === 0) {
     wrap.appendChild(el('div', { class: 'card' }, emptyState(
       '还没有用户',
-      '创建用户后即可为其签发 API 密钥，并单独控制额度与频率。',
+      '创建用户后即可为其签发 API 密钥。',
       addBtn
     )));
     return { body: wrap, actions: [addBtn] };
   }
 
   const card = el('div', { class: 'card' }, [
-    el('div', { class: 'card-head' }, [el('h2', { text: '用户（' + d.total + '）' })]),
-    el('div', { class: 'card-note', text: '额度 0 表示不限。用户额度用尽后，其名下所有密钥都会被拒绝（返回 429 insufficient_quota）。' })
+    el('div', { class: 'card-head' }, [el('h2', { text: '用户（' + d.total + '）' })])
   ]);
   card.dataset.total = String(d.total);
 
   card.appendChild(el('div', { class: 'table-wrap' }, el('table', { class: 't-users' }, [
     el('thead', {}, el('tr', {}, [
       el('th', { text: 'ID' }), el('th', { text: '名称' }), el('th', { text: '状态' }),
-      el('th', { text: '已用 / 额度' }), el('th', { text: 'RPM' }), el('th', { text: '密钥' }), el('th', { text: '操作' })
+      el('th', { text: '密钥' }), el('th', { text: '操作' })
     ])),
     el('tbody', {}, d.items.map((u) => userRow(u)))
   ])));
@@ -2526,13 +2467,6 @@ viewHandlers.users = async () => {
   wrap.appendChild(card);
   return { body: wrap, actions: [addBtn] };
 };
-
-function quotaBar(used, quota) {
-  const pct = quota > 0 ? Math.min(100, (used / quota) * 100) : 0;
-  return el('div', { class: 'qbar', style: 'margin-top:5px;height:3px;background:var(--surface-3);border-radius:2px;overflow:hidden;width:110px' }, [
-    el('div', { style: 'height:100%;width:' + pct.toFixed(1) + '%;background:' + (pct > 85 ? 'var(--err)' : 'var(--accent)') })
-  ]);
-}
 
 function statusSwitch(on, onText, offText, apply) {
   const cb = el('input', { type: 'checkbox', checked: on });
@@ -2586,25 +2520,10 @@ function userRow(u) {
       u.status = status;
       return userRow(u);
     })),
-    el('td', {}, [
-      el('div', { text: usd(u.used_usd) + ' / ' + (u.quota_usd > 0 ? usdShort(u.quota_usd) : '不限') }),
-      u.quota_usd > 0 ? quotaBar(u.used_usd, u.quota_usd) : null
-    ]),
-    el('td', { text: u.rpm_limit > 0 ? String(u.rpm_limit) : '不限' }),
     el('td', { text: int(u.key_count) }),
     el('td', { class: 'actions' }, el('div', { class: 'inline' }, [
       el('button', { class: 'ghost sm', text: '签发密钥', onclick: () => issueKey(u) }),
       el('button', { class: 'ghost sm', text: '编辑', onclick: (e) => userDialog(u, e.currentTarget.closest('tr')) }),
-      el('button', { class: 'ghost sm', text: '额度归零', onclick: async (e) => {
-        const row = e.currentTarget.closest('tr');
-        if (!(await confirmDialog('将「' + u.name + '」的已用额度归零？\n\n其名下所有密钥的已用额度也会一并归零。'))) return;
-        try {
-          await api('/users/' + u.id + '/reset-usage', { method: 'POST' });
-          toast('已归零', 'ok');
-          u.used_usd = 0;
-          if (row) row.replaceWith(userRow(u));
-        } catch (err) { toast(err.message, 'err'); }
-      } }),
       el('button', { class: 'danger sm', text: '删除', onclick: async (e) => {
         const row = e.currentTarget.closest('tr');
         if (!(await confirmDialog('确定删除用户「' + u.name + '」？\n\n其名下所有 API 密钥会立即失效。'))) return;
@@ -2625,8 +2544,6 @@ function userDialog(u, row) {
     name: el('input', { placeholder: '例如 张三', value: u ? u.name : '' }),
     email: el('input', { value: u ? (u.email || '') : '' }),
     note: el('input', { value: u ? (u.note || '') : '' }),
-    quota_usd: el('input', { type: 'number', step: '0.01', value: String(u ? u.quota_usd : 0) }),
-    rpm_limit: el('input', { type: 'number', value: String(u ? u.rpm_limit : 0) }),
     status: el('select', {}, [
       el('option', { value: 'active', text: '正常', selected: !u || u.status === 'active' }),
       el('option', { value: 'disabled', text: '禁用', selected: Boolean(u) && u.status === 'disabled' })
@@ -2640,8 +2557,6 @@ function userDialog(u, row) {
       name: f.name.value.trim(),
       email: f.email.value.trim(),
       note: f.note.value.trim(),
-      quota_usd: Number(f.quota_usd.value || 0),
-      rpm_limit: Number(f.rpm_limit.value || 0),
       status: f.status.value
     };
     saveBtn.disabled = true;
@@ -2665,12 +2580,7 @@ function userDialog(u, row) {
       el('div', { class: 'field' }, [el('label', { text: '邮箱' }), f.email])
     ]),
     el('div', { class: 'field' }, [el('label', { text: '备注' }), f.note]),
-    el('div', { class: 'row' }, [
-      el('div', { class: 'field' }, [el('label', { text: '总额度（美元，0 = 不限）' }), f.quota_usd]),
-      el('div', { class: 'field' }, [el('label', { text: 'RPM 限制（0 = 不限）' }), f.rpm_limit]),
-      el('div', { class: 'field' }, [el('label', { text: '状态' }), f.status])
-    ]),
-    el('div', { class: 'hint', style: 'margin-top:4px', text: '额度是硬闸门；RPM 为软限（每 isolate 内存计数），用于防止单密钥打爆上游。' })
+    el('div', { class: 'field' }, [el('label', { text: '状态' }), f.status])
   ]), [el('button', { class: 'ghost', text: '取消', onclick: closeModal }), saveBtn]);
 }
 
@@ -2684,8 +2594,6 @@ async function issueKey(u) {
   const modelScope = modelScopeControl(models, null);
   const f = {
     name: el('input', { placeholder: '例如 生产环境' }),
-    quota_usd: el('input', { type: 'number', step: '0.01', value: '0' }),
-    rpm_limit: el('input', { type: 'number', value: '0' }),
     expires: el('input', { type: 'date' })
   };
 
@@ -2694,8 +2602,6 @@ async function issueKey(u) {
     const payload = {
       user_id: u.id,
       name: f.name.value.trim(),
-      quota_usd: Number(f.quota_usd.value || 0),
-      rpm_limit: Number(f.rpm_limit.value || 0),
       allowed_models: modelScope.value()
     };
     if (f.expires.value) payload.expires_at = new Date(f.expires.value + 'T23:59:59+08:00').getTime();
@@ -2709,10 +2615,6 @@ async function issueKey(u) {
   openModal('为用户「' + u.name + '」签发密钥', el('div', {}, [
     el('div', { class: 'row', style: 'margin-bottom:13px' }, [
       el('div', { class: 'field' }, [el('label', { text: '密钥备注' }), f.name]),
-      el('div', { class: 'field' }, [el('label', { text: '额度（美元，0 = 跟随用户）' }), f.quota_usd])
-    ]),
-    el('div', { class: 'row' }, [
-      el('div', { class: 'field' }, [el('label', { text: 'RPM（0 = 跟随用户）' }), f.rpm_limit]),
       el('div', { class: 'field' }, [el('label', { text: '过期日期（留空 = 不过期）' }), f.expires])
     ]),
     modelScope.node
@@ -2782,7 +2684,7 @@ viewHandlers.keys = async () => {
   card.appendChild(el('div', { class: 'table-wrap' }, el('table', { class: 't-keys' }, [
     el('thead', {}, el('tr', {}, [
       el('th', { text: '密钥' }), el('th', { text: '用户' }), el('th', { text: '备注' }), el('th', { text: '模型范围' }), el('th', { text: '状态' }),
-      el('th', { text: '已用 / 额度' }), el('th', { text: 'RPM' }), el('th', { text: '最后使用' }), el('th', { text: '操作' })
+      el('th', { text: '最后使用' }), el('th', { text: '操作' })
     ])),
     el('tbody', {}, d.items.map((k) => keyRow(k)))
   ])));
@@ -2800,7 +2702,7 @@ viewHandlers.chat = async () => {
   const modelIds = (data.items || []).filter((m) => m.enabled !== false).map((m) => m.id);
 
   const f = {
-    key: el('input', { type: 'password', placeholder: 'sk-…（粘贴要测试的 API Key 明文）', autocomplete: 'off' }),
+    key: el('input', { type: 'password', placeholder: '留空默认使用第一条可用 API Key，或粘贴 sk-… 明文', autocomplete: 'off' }),
     keyToggle: el('button', { class: 'ghost sm', type: 'button', text: '显示' }),
     model: el('select', {}, modelIds.length > 0
       ? modelIds.map((id) => el('option', { value: id, text: id, selected: id === modelIds[0] }))
@@ -2936,7 +2838,6 @@ viewHandlers.chat = async () => {
     const key = f.key.value.trim();
     const model = f.model.value.trim();
     const content = f.message.value;
-    if (!key) { toast('请填写要测试的 API Key', 'err'); return; }
     if (!model) { toast('请先选择一个模型', 'err'); return; }
     if (!content.trim()) { toast('请填写测试消息', 'err'); return; }
 
@@ -2946,7 +2847,7 @@ viewHandlers.chat = async () => {
       ok: false, model, status: null, elapsed: null, firstByte: null,
       channel: null, attempts: null, requestId: null,
       reply: '', usage: null, error: '', stream, ts: Date.now(),
-      keyDisplay: key.length > 12 ? key.slice(0, 7) + '…' + key.slice(-4) : 'sk-…'
+      keyDisplay: key ? (key.length > 12 ? key.slice(0, 7) + '…' + key.slice(-4) : 'sk-…') : '默认 Key'
     };
     f.send.disabled = true;
     f.send.textContent = '测试中…';
@@ -2956,12 +2857,26 @@ viewHandlers.chat = async () => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 120000);
     try {
-      const res = await fetch('/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-        body: JSON.stringify({ model, messages: [{ role: 'user', content }], stream }),
-        signal: ctrl.signal
-      });
+      const payload = { model, messages: [{ role: 'user', content }], stream };
+      const res = key
+        ? await fetch('/v1/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+            body: JSON.stringify(payload),
+            signal: ctrl.signal
+          })
+        : await fetch('/admin/api/test-chat', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: ctrl.signal
+          });
+      // 留空时是管理接口，响应头带实际代选的 Key 掩码
+      if (!key) {
+        const usedKey = res.headers.get && res.headers.get('x-gateway-test-key');
+        if (usedKey) entry.keyDisplay = usedKey;
+      }
       entry.status = res.status;
       entry.channel = res.headers.get('x-gateway-channel');
       entry.attempts = res.headers.get('x-gateway-attempts');
@@ -3012,7 +2927,7 @@ viewHandlers.chat = async () => {
   return el('div', { class: 'stack' }, [
     el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h2', { text: '发起一次真实对话' })]),
-      el('div', { class: 'card-note', text: '请求会带着你填写的 API Key 真实打到 /v1/chat/completions，完整走鉴权、模型映射、渠道选路与上游，可用于排查「模型不能用 / 报错 / 很慢」。密钥明文只保存在当前页面内存，不会入库。' }),
+      el('div', { class: 'card-note', text: 'API Key 留空时默认使用「API 密钥」列表第一条可用密钥（由服务端代选，不回传明文）；也可粘贴明文测指定密钥。请求真实走鉴权、模型映射、渠道选路与上游，结果会标明实际使用的 Key 掩码。' }),
       el('div', { class: 'field' }, [
         el('label', { text: 'API Key' }),
         el('div', { class: 'inline' }, [f.key, f.keyToggle])
@@ -3020,7 +2935,7 @@ viewHandlers.chat = async () => {
       el('div', { class: 'field' }, [
         el('label', { text: '模型 ID' }),
         f.model,
-        el('div', { class: 'hint', text: '从已启用模型中选择；要测其他模型请先在「模型与定价」里启用或登记。' })
+        el('div', { class: 'hint', text: '从已启用模型中选择；要测其他模型请先在「模型」页启用或登记。' })
       ]),
       el('div', { class: 'field' }, [
         el('label', { text: '测试消息' }),
@@ -3052,23 +2967,9 @@ function keyRow(k) {
       }),
       (k.expires_at && k.expires_at <= now) ? el('div', {}, el('span', { class: 'tag err', style: 'margin-top:5px', text: '已过期' })) : null
     ]),
-    el('td', {}, [
-      el('div', { text: usd(k.used_usd) + ' / ' + (k.quota_usd > 0 ? usdShort(k.quota_usd) : '跟随用户') }),
-      k.quota_usd > 0 ? quotaBar(k.used_usd, k.quota_usd) : null
-    ]),
-    el('td', { text: k.rpm_limit > 0 ? String(k.rpm_limit) : '跟随用户' }),
     el('td', { class: 'dim', text: fmtAgo(k.last_used_at) }),
     el('td', { class: 'actions' }, el('div', { class: 'inline' }, [
       el('button', { class: 'ghost sm', text: '编辑', onclick: (e) => keyDialog(k, e.currentTarget.closest('tr')) }),
-      el('button', { class: 'ghost sm', text: '额度归零', onclick: async (e) => {
-        const row = e.currentTarget.closest('tr');
-        try {
-          await api('/keys/' + k.id + '/reset-usage', { method: 'POST' });
-          toast('已归零', 'ok');
-          k.used_usd = 0;
-          if (row) row.replaceWith(keyRow(k));
-        } catch (err) { toast(err.message, 'err'); }
-      } }),
       el('button', { class: 'danger sm', text: '删除', onclick: async (e) => {
         const row = e.currentTarget.closest('tr');
         if (!(await confirmDialog('确定删除密钥 ' + k.key_display + '？\n\n使用该密钥的下游会立即收到 401。'))) return;
@@ -3090,9 +2991,7 @@ async function pickUserToIssue(users) {
   const modelScope = modelScopeControl(models, null);
   const f = {
     user: el('select', {}, users.map((u) => el('option', { value: String(u.id), text: u.name + '（#' + u.id + '）' }))),
-    name: el('input', { placeholder: '例如 生产环境' }),
-    quota_usd: el('input', { type: 'number', step: '0.01', value: '0' }),
-    rpm_limit: el('input', { type: 'number', value: '0' })
+    name: el('input', { placeholder: '例如 生产环境' })
   };
 
   const saveBtn = el('button', { class: 'primary', text: '签发' });
@@ -3102,8 +3001,6 @@ async function pickUserToIssue(users) {
       const r = await api('/keys', { method: 'POST', body: {
         user_id: Number(f.user.value),
         name: f.name.value.trim(),
-        quota_usd: Number(f.quota_usd.value || 0),
-        rpm_limit: Number(f.rpm_limit.value || 0),
         allowed_models: modelScope.value()
       } });
       const u = users.filter((x) => String(x.id) === f.user.value)[0];
@@ -3113,11 +3010,7 @@ async function pickUserToIssue(users) {
 
   openModal('签发新密钥', el('div', {}, [
     el('div', { class: 'field' }, [el('label', { text: '所属用户' }), f.user]),
-    el('div', { class: 'row' }, [
-      el('div', { class: 'field' }, [el('label', { text: '备注' }), f.name]),
-      el('div', { class: 'field' }, [el('label', { text: '额度（0 = 跟随用户）' }), f.quota_usd]),
-      el('div', { class: 'field' }, [el('label', { text: 'RPM（0 = 跟随用户）' }), f.rpm_limit])
-    ]),
+    el('div', { class: 'field' }, [el('label', { text: '备注' }), f.name]),
     modelScope.node
   ]), [el('button', { class: 'ghost', text: '取消', onclick: closeModal }), saveBtn], true);
 }
@@ -3129,8 +3022,6 @@ async function keyDialog(k, row) {
   const modelScope = modelScopeControl(models, k.allowed_models);
   const f = {
     name: el('input', { value: k.name || '' }),
-    quota_usd: el('input', { type: 'number', step: '0.01', value: String(k.quota_usd) }),
-    rpm_limit: el('input', { type: 'number', value: String(k.rpm_limit) }),
     status: el('select', {}, [
       el('option', { value: 'active', text: '启用', selected: k.status === 'active' }),
       el('option', { value: 'disabled', text: '停用', selected: k.status === 'disabled' })
@@ -3143,8 +3034,6 @@ async function keyDialog(k, row) {
     saveBtn.disabled = true;
     const payload = {
       name: f.name.value.trim(),
-      quota_usd: Number(f.quota_usd.value || 0),
-      rpm_limit: Number(f.rpm_limit.value || 0),
       status: f.status.value,
       expires_at: f.expires.value ? new Date(f.expires.value + 'T23:59:59+08:00').getTime() : null,
       allowed_models: modelScope.value()
@@ -3165,10 +3054,6 @@ async function keyDialog(k, row) {
   openModal('编辑密钥 · ' + k.key_display, el('div', {}, [
     el('div', { class: 'field' }, [el('label', { text: '备注' }), f.name]),
     el('div', { class: 'row', style: 'margin-bottom:13px' }, [
-      el('div', { class: 'field' }, [el('label', { text: '额度（美元，0 = 跟随用户）' }), f.quota_usd]),
-      el('div', { class: 'field' }, [el('label', { text: 'RPM（0 = 跟随用户）' }), f.rpm_limit])
-    ]),
-    el('div', { class: 'row' }, [
       el('div', { class: 'field' }, [el('label', { text: '状态' }), f.status]),
       el('div', { class: 'field' }, [el('label', { text: '过期日期（留空 = 不过期）' }), f.expires])
     ]),

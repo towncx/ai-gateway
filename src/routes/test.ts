@@ -36,28 +36,28 @@ testApi.post('/seed-usage', async (c) => {
   const userId = user?.id ?? null;
   const channelId = channel?.id ?? null;
 
-  const rows: Array<[number, number, number, number, number, number]> = [
-    // [ts 偏移, prompt, completion, cost, statusCode, cached（命中缓存的输入 token）]
+  const rows: Array<[number, number, number, number, number]> = [
+    // [ts 偏移, prompt, completion, statusCode, cached（命中缓存的输入 token）]
     // 10 天前 → 任何 1~7 天窗口都覆盖不到，手动清理后应被删除
-    [-10 * DAY_MS, 1000, 2000, 1.5, 200, 400],
-    [-10 * DAY_MS, 500, 500, 0.5, 500, 0],
+    [-10 * DAY_MS, 1000, 2000, 200, 400],
+    [-10 * DAY_MS, 500, 500, 500, 0],
     // 3 天前 → 只有把窗口收到 1~3 天才删得到
-    [-3 * DAY_MS, 100, 200, 0.25, 200, 60],
-    [-3 * DAY_MS, 50, 50, 0.05, 200, 0],
+    [-3 * DAY_MS, 100, 200, 200, 60],
+    [-3 * DAY_MS, 50, 50, 200, 0],
     // 昨天
-    [-1 * DAY_MS, 300, 400, 0.7, 200, 250],
-    [-1 * DAY_MS, 10, 10, 0.01, 429, 0],
+    [-1 * DAY_MS, 300, 400, 200, 250],
+    [-1 * DAY_MS, 10, 10, 429, 0],
     // 今天
-    [0, 20, 30, 0.02, 200, 5],
+    [0, 20, 30, 200, 5],
   ];
 
-  const stmts = rows.map(([offset, prompt, completion, cost, status, cached], i) =>
+  const stmts = rows.map(([offset, prompt, completion, status, cached], i) =>
     env.DB.prepare(
       `INSERT INTO usage_logs
          (ts, request_id, user_id, key_id, channel_id, model, upstream_model,
-          prompt_tokens, completion_tokens, total_tokens, cached_tokens, cost_usd, estimated,
+          prompt_tokens, completion_tokens, total_tokens, cached_tokens, estimated,
           latency_ms, status_code, stream, error, ip, ua)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,100,?,0,NULL,'127.0.0.1','seed')`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,0,100,?,0,NULL,'127.0.0.1','seed')`,
     ).bind(
       now + offset,
       `seed-${i}`,
@@ -70,7 +70,6 @@ testApi.post('/seed-usage', async (c) => {
       completion,
       prompt + completion,
       cached,
-      cost,
       status,
     ),
   );

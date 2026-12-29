@@ -2,20 +2,14 @@
  * 下游鉴权。
  *
  * 下游 Key 以 SHA-256 哈希入库，明文只在创建时返回一次。校验顺序为
- * 「格式 → 存在 → 启用 → 过期 → 用户状态 → 额度 → RPM」，任一步失败都返回
- * 明确的 401/403/429，不泄漏其他 Key 或用户的信息。
+ * 「格式 → 存在 → 启用 → 过期 → 用户状态」，任一步失败都返回明确的 401/403，
+ * 不泄漏其他 Key 或用户的信息。网关不做额度与速率限制，也不按用量计费。
  */
 
 import { sha256Hex } from './crypto.js';
 import { findKeyByHash, getUser } from './db.js';
-import { forbidden, quotaExceeded, rateLimited, unauthorized } from './errors.js';
-import { checkRateLimit } from './ratelimit.js';
-import type { AuthContext, Env, UserRow } from '../types.js';
-
-export interface AuthResult {
-  ctx: AuthContext;
-  rate: { limit: number; remaining: number; resetAfter: number };
-}
+import { forbidden, unauthorized } from './errors.js';
+import type { ApiKeyRow, AuthContext, Env, UserRow } from '../types.js';
 
 /**
  * 从请求头提取下游 Key。
@@ -39,7 +33,7 @@ export function extractBearer(request: Request): string | null {
   return null;
 }
 
-export async function authenticate(request: Request, env: Env): Promise<AuthResult> {
+export async function authenticate(request: Request, env: Env): Promise<AuthContext> {
   const raw = extractBearer(request);
   if (!raw) throw unauthorized('缺少 API Key，请在 Authorization 头中提供 Bearer <key>');
   if (!raw.startsWith('sk-') || raw.length < 20) throw unauthorized('API Key 格式不正确');
@@ -47,44 +41,25 @@ export async function authenticate(request: Request, env: Env): Promise<AuthResu
   const hash = await sha256Hex(raw);
   const key = await findKeyByHash(env.DB, hash);
   if (!key) throw unauthorized('API Key 不存在或已被删除');
-  if (key.status !== 'active') throw forbidden('该 API Key 已被禁用');
-
-  const now = Date.now();
-  if (key.expires_at != null && key.expires_at <= now) {
-    throw unauthorized('该 API Key 已过期');
-  }
 
   const user = await getUser(env.DB, key.user_id);
   if (!user) throw unauthorized('API Key 所属用户不存在');
-  if (user.status !== 'active') throw forbidden('该账号已被禁用');
 
-  assertQuota(key, user);
-
-  const rpmLimit = key.rpm_limit > 0 ? key.rpm_limit : user.rpm_limit;
-  const rate = checkRateLimit(key.id, rpmLimit, now);
-  if (!rate.allowed) {
-    throw rateLimited(`请求过于频繁，当前限制为每分钟 ${rpmLimit} 次，请在 ${rate.resetAfter} 秒后重试`);
-  }
-
-  return { ctx: { key, user }, rate };
+  return authenticateKey(key, user);
 }
 
 /**
- * 额度检查。
+ * 已持有 Key / User 行时执行与 authenticate 完全相同的状态校验。
  *
- * Key 自身额度优先，未设置时跟随用户额度；两者都为 0 表示不限。
- * 额度用尽返回 429（与 OpenAI 的 insufficient_quota 行为一致），而非 403，
- * 这样下游 SDK 的退避重试逻辑能正确识别。
- *
- * 只在请求进入时检查一次，不做转发前预扣：实际花费在响应结束后由 recordUsage
- * 按上游 usage 一次性累加。并发请求可能短暂超过额度，但绝不会因为估算上限
- * 误拒本可以完成的请求，也不会出现失败请求预扣滞留。
+ * 给管理后台「测试 Chat」留空 Key 的场景使用：明文不入库，无法从 Key 行反推
+ * Bearer 头，但校验口径必须与真实下游请求一致，测出来的结果才有意义。
  */
-function assertQuota(key: { quota_usd: number; used_usd: number }, user: UserRow): void {
-  if (key.quota_usd > 0 && key.used_usd >= key.quota_usd) {
-    throw quotaExceeded('该 API Key 额度已用尽');
+export function authenticateKey(key: ApiKeyRow, user: UserRow): AuthContext {
+  if (key.status !== 'active') throw forbidden('该 API Key 已被禁用');
+  if (key.expires_at != null && key.expires_at <= Date.now()) {
+    throw unauthorized('该 API Key 已过期');
   }
-  if (user.quota_usd > 0 && user.used_usd >= user.quota_usd) {
-    throw quotaExceeded('该账号额度已用尽');
-  }
+  if (user.status !== 'active') throw forbidden('该账号已被禁用');
+
+  return { key, user };
 }

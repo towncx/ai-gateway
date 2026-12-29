@@ -1,6 +1,6 @@
 # 架构文档
 
-本文是项目的技术参考：运行时结构、请求链路、数据模型、计费与调度规则、部署契约、容量与运维。
+本文是项目的技术参考：运行时结构、请求链路、数据模型、用量统计与调度规则、部署契约、容量与运维。
 面向「要读/改这份代码的人」；只是想把站跑起来，看 [README](../README.md) 即可。
 
 - [1. 总览](#1-总览)
@@ -10,7 +10,7 @@
 - [5. 路由表](#5-路由表)
 - [6. 鉴权与会话](#6-鉴权与会话)
 - [7. 渠道调度与故障转移](#7-渠道调度与故障转移)
-- [8. 计费与额度](#8-计费与额度)
+- [8. 用量统计](#8-用量统计)
 - [9. 数据模型](#9-数据模型)
 - [10. 配置与密钥自举](#10-配置与密钥自举)
 - [11. 构建契约（dev / build / deploy）](#11-构建契约dev--build--deploy)
@@ -28,16 +28,16 @@ AI 中转站是一个**单 Worker + 单 D1** 的聚合网关：
 
 - 上游：任意 OpenAI 兼容平台（OpenAI、DeepSeek、Groq、OpenRouter、硅基流动、自建 vLLM…），
   统一用一个适配器覆盖，差异通过「渠道」配置表达（Base URL、密钥、附加头、模型映射、超时）
-- 下游：标准 OpenAI 协议 + 自己签发的 `sk-` 密钥；可选 `/user/balance` 查询余额
+- 下游：标准 OpenAI 协议 + 自己签发的 `sk-` 密钥（网关不计费、不查额度）
 - 管理面：内联在 Worker 里的单页应用，做渠道 / 模型 / 用户 / 密钥 / 用量五个维度的增删改查与观测
 
 设计原则：
 
 1. **配置最少** — 只有两个必需的 Secret（`ADMIN_TOKEN` / `ENCRYPTION_KEY`），没有写死的域名；
    D1 在部署时自动查找/创建，其余配置都存在数据库里
-2. **精确优先、估算兜底** — 能拿到上游 `usage` 就按它计费；拿不到才估算，并在数据里标记出来
+2. **精确优先、估算兜底** — 能拿到上游 `usage` 就按它记录日志；拿不到才估算，并在数据里标记出来
 3. **失败要可区分** — 上游故障、调用方错误、客户端断开三类严格分开：只有前者换渠道、计熔断
-4. **写入要省** — D1 是单写者，每个请求的写入量被压到「2~3 行」
+4. **写入要省** — D1 是单写者，每个请求的写入量被压到「1~2 行」
 
 ## 2. 运行时与部署拓扑
 
@@ -59,7 +59,7 @@ AI 中转站是一个**单 Worker + 单 D1** 的聚合网关：
 
 - 只有 **一个绑定**：`DB`（D1）。没有 KV / R2 / Queues / Durable Objects / 定时任务
 - Worker 对所有 `*.workers.dev` 与（可选的）自定义域名开放；自定义域名在控制台里后加
-- 无状态：所有状态都在 D1。Worker 实例可以随时被回收，唯一的内存态是 RPM 计数（见 8.3）
+- 无状态：所有状态都在 D1。Worker 实例可以随时被回收；网关不做内存限流（见 8.2）
 
 ## 3. 代码结构与模块职责
 
@@ -74,21 +74,20 @@ src/
     bootstrap.ts    密钥状态检查（checkSecrets）：缺哪个 Secret、主密钥是否与库中数据匹配
     crypto.ts       randomToken / sha256Hex / timingSafeEqual / AES-256-GCM encrypt·decrypt
     db.ts           all / first / run / batch / paginate / recordUsage / getSetting / setSetting
-    auth.ts         下游 Key 解析与校验、额度检查（无预扣）
+    auth.ts         下游 Key 解析与校验（无额度与限流）
     adminAuth.ts    管理会话签发与校验、登录失败计数与回收
     protocols.ts    渠道能力标记（chat / responses / anthropic）与「上游要求换协议」识别
     upstream.ts     渠道选择（能力优先排序）、URL 拼接、请求构造、SSE 转发与空闲看门狗、用量解析、渠道探测
-    billing.ts      usage 提取、字符估算、缓存命中识别、computeCost
-    ratelimit.ts    RPM 内存限流、登录失败窗口常量
+    billing.ts      usage 提取、字符估算、缓存命中识别（仅日志）
+    ratelimit.ts    管理登录失败窗口常量
     maintenance.ts  时间常量 DAY_MS
     errors.ts       ApiError 与 OpenAI 风格错误构造器
     validate.ts     入参校验（字符串、数字、枚举、JSON 对象…）
   routes/
-    openai.ts       /v1/models、/v1/* 代理、/v1/responses 与 /v1/messages 选路、结算
+    openai.ts       /v1/models、/v1/* 代理、/v1/responses 与 /v1/messages 选路、请求日志
     responses.ts    Responses ⇄ Chat 协议互转（请求翻译、响应合成、SSE 状态机）
     anthropic.ts    Anthropic Messages ⇄ Chat 协议互转（含 count_tokens 估算与错误形状）
     admin.ts        /admin/api/*（认证、总览、渠道、模型、用户、密钥、用量、设置、数据维护）
-    balance.ts      /user/balance
     test.ts         /admin/api/__test__/*（仅开发构建）
 migrations/         0001…0014，只增不改
 scripts/            部署：deploy.mjs（npm run deploy）、lib/cf.mjs（wrangler 封装 / D1 查找创建 / 生成部署配置）
@@ -107,7 +106,7 @@ dev-scripts/        本地开发与测试脚本（已 gitignore，不进仓库�
 client ──▶ index.ts (折叠 /v1 前缀)
         ──▶ routes/openai.handleProxy
               1. authenticate()        解析 Key（三种写法）→ sha256 → 查 api_keys + users
-                                       → 状态 / 过期 / 额度 / RPM
+                                       → 状态 / 过期 / 用户状态
               2. 白名单                 仅 chat/completions、completions、embeddings、moderations、
                                        responses、messages
               3. 解析 body              必须 application/json、必须有 model
@@ -119,8 +118,8 @@ client ──▶ index.ts (折叠 /v1 前缀)
               8. 流式：边读边下发 + 空闲看门狗；顺带解析 usage 与估算字符数
         ──▶ 回给客户端（带 x-request-id / x-gateway-channel / x-gateway-attempts）
         ──▶ ctx.waitUntil(settleUsage)
-              9. 取 usage（真实或估算）→ computeCost → recordUsage()
-                 batch: INSERT usage_logs + UPDATE users.used_usd + UPDATE api_keys（合并 last_used_at）
+              9. 取 usage（真实或估算）→ recordUsage()
+                 batch: INSERT usage_logs + 按需 UPDATE api_keys.last_used_at
 ```
 
 失败路径同样写 `usage_logs`（`status_code` 为真实 HTTP 状态、`error` 为原因），便于事后排查；
@@ -148,8 +147,8 @@ Responses 是 OpenAI 新协议，上游支持程度差别很大，因此走「�
   静默换下一个渠道，**不记为渠道故障** —— 渠道没坏，只是不认这个协议。
 * 反向兜底：渠道没标 `responses`、按 chat 翻译后被上游回「请改用 /v1/responses」时，
   网关会用同一份原始请求**再走一次原生透传**（`upstream_rejected` + 消息含
-  `/v1/responses` 触发）。第一次是 4xx、不计费；标注错了也能自愈。
-* 翻译路径的计费口径不变：上游 chat 响应里的 `usage` 经 `extractUsage` 归一，流式照样
+  `/v1/responses` 触发）。第一次是 4xx、不产生用量；标注错了也能自愈。
+* 翻译路径的用量统计口径不变：上游 chat 响应里的 `usage` 经 `extractUsage` 归一，流式照样
   注入 `stream_options.include_usage`；原始请求的 token 数按字符估算兜底。
 * `stream: true` 时事件序列为 `response.created → response.in_progress →
   output_item.added → content_part.added → output_text.delta* → output_text.done →
@@ -181,14 +180,14 @@ Claude Code、Cline、Anthropic SDK 只会说 Messages 协议，而上游聚合�
 * **认证切换**在 `buildUpstreamHeaders` 里按 `RouteTarget.auth` 决定：`x-api-key` 模式下
   自动补 `anthropic-version`（缺省 `2023-06-01`，渠道附加头或下游请求头可覆盖）。
 * **反向兜底**同样适用：按 chat 翻译后被上游回「请改用 /v1/messages」时，用原始请求再走
-  一次原生透传（`upstream_rejected` + 消息含 `/v1/messages` 触发），第一次 4xx 不计费。
+  一次原生透传（`upstream_rejected` + 消息含 `/v1/messages` 触发），第一次 4xx 不产生用量。
 * 原生流不能复用 `SSEUsageCollector`：它只用 `lastIndexOf('"usage"')` 取最后一段，会把
   Anthropic 的 `input_tokens`（只在 `message_start` 里出现）丢掉。故 `anthropicPassthroughUsage`
   单独解析 `message_start.message.usage` 与 `message_delta.usage` 后合并。
 * 翻译流的事件序列：`message_start → (content_block_start → content_block_delta* →
   content_block_stop)* → message_delta → message_stop`；工具调用先收尾正文块再开
   `tool_use` 块，`stop_reason` 由 `finish_reason` 映射（length→max_tokens、有工具→tool_use）。
-* `POST /v1/messages/count_tokens` 不做真实分词（没有 tokenizer），按计费估算同一套字符
+* `POST /v1/messages/count_tokens` 不做真实分词（没有 tokenizer），按请求日志估算同一套字符
   口径返回 `{ input_tokens }` —— 客户端只用它决定是否压缩上下文。
 * 错误形状是 Anthropic 的 `{"type":"error","error":{type,message}}`（`anthropicErrorResponse`），
   回 OpenAI 的 `{"error":{…}}` 会让 Anthropic SDK 报「unexpected response」并吞掉错误信息。
@@ -231,14 +230,7 @@ Claude Code、Cline、Anthropic SDK 只会说 Messages 协议，而上游聚合�
 ### 4.4 `/v1/models`
 
 鉴权后列出 `models.enabled = 1` 的模型，并再过滤掉「当前没有任何启用渠道能服务」的模型
-（存在 `allow_all_models` 的启用渠道时不过滤）。响应里附带非标准的 `pricing` 字段。
-
-### 4.5 `/user/balance`
-
-四种路径写法（`/user/balance`、尾斜杠、`/v1/user/balance`、尾斜杠）都指向同一处理函数。
-口径与鉴权、扣费完全一致：Key 额度优先，未设置时跟随用户额度，都取更紧的那个；
-不限额度时 `unlimited: true` 且 `balance` 给一个大数。同时给出 DeepSeek 风格的
-`balance_infos`，兼容按该口径解析的工具。
+（存在 `allow_all_models` 的启用渠道时不过滤）。
 
 ## 5. 路由表
 
@@ -254,12 +246,12 @@ Claude Code、Cline、Anthropic SDK 只会说 Messages 协议，而上游聚合�
 | POST | `/admin/api/channels/probe` | 会话 | 用填入的地址与密钥探测上游 `/models` |
 | GET/POST/PUT/DELETE | `/admin/api/channels[/:id]` | 会话 | 渠道 CRUD |
 | POST | `/admin/api/channels/:id/{status,reset,test}` | 会话 | 启停 / 解除熔断 / 连通性测试 |
-| GET/POST/PUT/DELETE | `/admin/api/models[/:id]` | 会话 | 对外模型与定价 |
+| GET/POST/PUT/DELETE | `/admin/api/models[/:id]` | 会话 | 对外模型 |
 | POST | `/admin/api/models/status`, `/models/:id/status` | 会话 | 单个 / 批量启停 |
 | GET/POST/PUT/DELETE | `/admin/api/users[/:id]` | 会话 | 下游用户 |
-| POST | `/admin/api/users/:id/{reset-usage,status}` | 会话 | 额度归零 / 启停 |
+| POST | `/admin/api/users/:id/status` | 会话 | 启停 |
 | GET/POST/PUT/DELETE | `/admin/api/keys[/:id]` | 会话 | 下游密钥（明文只在创建时返回一次） |
-| POST | `/admin/api/keys/:id/{reset-usage,status}` | 会话 | 额度归零 / 启停 |
+| POST | `/admin/api/keys/:id/status` | 会话 | 启停 |
 | GET | `/admin/api/usage/logs` | 会话 | 用量明细（`count=0` 关闭总数统计） |
 | GET | `/admin/api/settings` | 会话 | 站点名称、管理令牌、轮换时间、渠道 / 模型数、是否带测试端点 |
 | PUT | `/admin/api/settings` | 会话 | 修改站点名称 |
@@ -272,7 +264,7 @@ Claude Code、Cline、Anthropic SDK 只会说 Messages 协议，而上游聚合�
 | GET | `/v1/responses/:id` | Key | 取回本实例内存中缓存的响应（供 store / previous_response_id） |
 | POST | `/v1/messages` | Key | Anthropic Messages：渠道原生则透传（x-api-key），否则翻译成 chat 协议 |
 | POST | `/v1/messages/count_tokens` | Key | 估算输入 token 数（字符估算，非真实分词） |
-| GET | `/user/balance`, `/v1/user/balance` | Key | 查额度 |
+| POST | `/admin/api/test-chat` | 会话 | 测试 Chat 留空 Key 时代选第一条可用密钥转发 |
 | * | `/admin/api/__test__/*` | 会话 | **只在开发构建**存在；正式构建返回 404 |
 
 ## 6. 鉴权与会话
@@ -281,9 +273,8 @@ Claude Code、Cline、Anthropic SDK 只会说 Messages 协议，而上游聚合�
 
 - 格式 `sk-` + 32 字节随机 base64url；库里只存 `sha256(key)`，明文只在签发时显示一次
 - 解析顺序：`Authorization: Bearer <k>` → `Authorization: <k>`（不含空格时）→ `x-api-key` → `api-key`
-- 校验顺序：格式 → 是否存在 → 是否启用 → 是否过期 → 用户是否存在 / 启用 → 额度 → RPM
-- 错误语义：401（Key 无效 / 过期）、403（Key 或用户被禁用）、
-  429（额度用尽 `insufficient_quota`，或 RPM 超限 `rate_limit_exceeded`）
+- 校验顺序：格式 → 是否存在 → 是否启用 → 是否过期 → 用户是否存在 / 启用
+- 错误语义：401（Key 无效 / 过期）、403（Key 或用户被禁用）；网关本地不返回 429
 
 ### 6.2 管理会话
 
@@ -338,7 +329,9 @@ HTTP 触发的 Worker 本身没有墙钟上限，因此长回答不会被截断�
   「附加请求头」不能覆盖它们；`authorization` 永远是 `Bearer <渠道密钥>`
 - 流式：渠道开启 `inject_usage` 时自动注入 `stream_options.include_usage`，以拿到上游 usage
 
-## 8. 计费与额度
+## 8. 用量统计
+
+网关**不做计费、不设额度、不做 RPM 限流**，也不查询上游余额；所有日志仅用于排障。
 
 ### 8.1 用量来源优先级
 
@@ -347,24 +340,17 @@ HTTP 触发的 Worker 本身没有墙钟上限，因此长回答不会被截断�
    超过 25 万字符改为前 6.4 万字符抽样外推（控制 CPU）
 3. 估算结果在 `usage_logs.estimated = 1` 标记，界面显示「估算」
 
-### 8.2 金额
+### 8.2 网关本地闸门
 
-```
-cost = (prompt − cached) × prompt_price + cached × (cache_hit_price ?? prompt_price)
-     + completion × completion_price            （单价均为 美元 / 1M token）
-```
+下游请求只过「Key 格式 / 存在 / 启用 / 过期 / 用户启用 / 模型授权 / 模型启用」；
+本地不会返回 `insufficient_quota` 或 `rate_limit_exceeded`。上游 429 仍按 7.2 视为渠道故障，
+换渠道并冷却，全部失败后以 502 汇总给出各渠道真实错误。
 
 缓存命中量取自 `prompt_cache_hit_tokens`（DeepSeek）、`prompt_tokens_details.cached_tokens`（OpenAI）、
 `cache_read_input_tokens`（Anthropic 风格），超过输入总量时截断。
 
-### 8.3 额度与限流
-
-| 机制 | 位置 | 性质 |
-|---|---|---|
-| 额度（美元） | D1 `users.used_usd` / `api_keys.used_usd` | 进入时检查 `used_usd >= quota_usd`，用尽立刻 429；响应结束后按实际花费累加，不做预扣 |
-| RPM | 每个 isolate 的内存 Map | **软限**：实际放行 ≈ 配置值 × isolate 数，用于防打爆上游 |
-
-额度两级：Key 有额度时以 Key 为准，否则跟随用户；都为 0 表示不限。无预扣意味着并发请求可能短暂超额，但不会因估算上限误拒请求。
+库中历史迁移遗留的 `quota_usd` / `used_usd` / `rpm_limit` / `*_price` / `cost_usd` 列保留不动
+（迁移只增不改），但代码不再读写；`usage_logs.cost_usd` 恒为数据库默认值 0。
 
 ## 9. 数据模型
 
@@ -373,27 +359,25 @@ cost = (prompt − cached) × prompt_price + cached × (cache_hit_price ?? promp
 | 表 | 关键列 | 说明 |
 |---|---|---|
 | `settings` | `key`, `value` | 键值配置：`site_name`、`__key_check`（主密钥校验值）、`admin_token_rotated_at` |
-| `users` | `quota_usd`, `used_usd`, `rpm_limit`, `status` | 下游用户；额度 0 = 不限 |
-| `api_keys` | `key_hash`(UNIQUE), `user_id`, `quota_usd`, `used_usd`, `rpm_limit`, `expires_at`, `last_used_at` | 下游密钥 |
+| `users` | `name`, `status`, `email`, `note` | 下游用户（历史额度 / RPM 列已不再读写） |
+| `api_keys` | `key_hash`(UNIQUE), `user_id`, `allowed_models`, `status`, `expires_at`, `last_used_at` | 下游密钥 |
 | `channels` | `base_url`, `api_key_enc`, `priority`, `weight`, `allow_all_models`, `cooldown_until`, `fail_count`, `timeout_ms`, `extra_headers`, `inject_usage` | 上游渠道 |
 | `channel_models` | `channel_id`, `model`, `upstream_model` | 下游模型名 → 上游模型名 |
-| `models` | `id`, `enabled`, `prompt_price`, `completion_price`, `cache_hit_price` | 对外模型与定价 |
-| `usage_logs` | `ts`, `request_id`, `user_id`, `key_id`, `channel_id`, `model`, `*_tokens`, `cached_tokens`, `cost_usd`, `estimated`, `status_code`, `error`, `ip`, `ua`, `meta` | 用量明细与汇总行 |
+| `models` | `id`, `enabled`, `display_name`, `description` | 对外模型 |
+| `usage_logs` | `ts`, `request_id`, `user_id`, `key_id`, `channel_id`, `model`, `*_tokens`, `cached_tokens`, `estimated`, `status_code`, `error`, `ip`, `ua`, `meta` | 请求明细与汇总行（历史 `cost_usd` 列恒为 0） |
 | `admin_sessions` | `id`(sha256), `expires_at`, `last_seen_at` | 管理会话 |
 | `login_attempts` | `ip`, `window`, `count` | 登录失败计数 |
 
-约定：时间戳一律 Unix 毫秒；金额单位为美元；不使用外键级联，级联删除在应用层显式处理；
+约定：时间戳一律 Unix 毫秒；不使用外键级联，级联删除在应用层显式处理；
 界面的「天」按北京时间（UTC+8）分桶，存储仍是 UTC 毫秒。
 
 ### 9.2 每次代理请求的写入
 
 ```
 INSERT usage_logs                      1 行
-UPDATE users   SET used_usd += cost    1 行（cost = 实际花费，为 0 时跳过）
-UPDATE api_keys SET used_usd += cost, last_used_at = ?   1 行（两者合并）
+UPDATE api_keys SET last_used_at = ?    按需 1 行（距上次不足 60 秒不写）
 ```
 
-`last_used_at` 在零费用的请求里也会节流（距上次不足 60 秒不写）。
 
 ### 9.3 无损合并（`meta` 列）
 
@@ -485,8 +469,8 @@ UPDATE api_keys SET used_usd += cost, last_used_at = ?   1 行（两者合并）
 
 单文件 SPA（`src/admin/index.html`），服务端只负责鉴权与下发，页签切换走 History API。
 
-- 视图：概览 / 上游渠道 / 模型与定价 / 用户 / API 密钥 / 设置
-- 四张资源表：编辑、额度归零、解除熔断、删除都**只替换受影响的行**（`channelRow` / `modelRow` /
+- 视图：概览 / 上游渠道 / 模型 / 用户 / API 密钥 / 测试 Chat / 设置
+- 四张资源表：编辑、解除熔断、删除都**只替换受影响的行**（`channelRow` / `modelRow` /
   `userRow` / `keyRow`），不整表重渲染；新增走整页 `render()`
 - 状态列是开关，走 `POST /<资源>/:id/status`，不经过整对象 PUT（渠道 PUT 会重写映射）
 - 主题：浅色 / 深色 / 跟随系统，`localStorage['ag-theme']`，`<head>` 里的引导脚本在首帧前应用
@@ -495,13 +479,13 @@ UPDATE api_keys SET used_usd += cost, last_used_at = ?   1 行（两者合并）
 
 ## 13. 容量、成本与性能
 
-- **瓶颈是 D1，不是 CPU**：D1 单库单线程。单请求约 5 行读 + 3 行写
+- **瓶颈是 D1，不是 CPU**：D1 单库单线程。单请求约 5 行读 + 1~2 行写
 - 免费版硬上限（2026-09-01 起强制执行）：10 万写/天、500 万读/天、单库 500 MB
 - 读配额大头是**管理页聚合查询**（概览一次加载扫 7 天明细），不是代理路径；
   因此「合并历史数据」默认折 2 天前的明细
-- CPU：等上游是 wall time 不计 CPU；真正的 CPU 成本在鉴权、改写请求体、读流计费。
+- CPU：等上游是 wall time 不计 CPU；真正的 CPU 成本在鉴权、改写请求体、读流统计用量。
   12 MB 请求体约 146 ms CPU，1M 上下文（约 4 MB）约 50 ms
-- 优化点：候选渠道在 SQL 侧过滤、`last_used_at` 节流、零费用请求不写额度、
+- 优化点：候选渠道在 SQL 侧过滤、`last_used_at` 节流、
   明细列表用 `count=0` 关闭精确总数、字符估算用 `charCodeAt` 扫描、超大文本抽样外推
 
 ## 14. 测试体系（本地专用）
@@ -520,7 +504,7 @@ npm run check:inline      # 只检查两个 HTML 的内联脚本
 | `test.mjs` | 总入口，按顺序跑下表全部环节 |
 | `inline-check.mjs` | 两个 HTML 的内联脚本语法、视图定义与功能锚点 |
 | `check-deploy-config.mjs` | 用模拟库 ID 验证 `buildDeployConfig()` 生成的配置（不联网） |
-| `e2e.mjs` | 鉴权、路径兼容、CORS、余额、调度、计费、流式语义、设置与令牌轮换 |
+| `e2e.mjs` | 鉴权、路径兼容、CORS、调度、请求日志、流式语义、设置与令牌轮换 |
 | `e2e-channels.mjs` | 优先级、故障转移、熔断恢复、透传、请求头过滤 |
 | `e2e-maintenance.mjs` | 合并 / 重排 / 备份 / 会话清理 |
 | `e2e-ui.mjs` | 无头浏览器驱动真实界面（需本机有 Chrome / Edge） |
@@ -553,7 +537,6 @@ wrangler d1 migrations apply DB --remote             # 升级表结构
 - **Responses 的服务端对话很弱**：`store` / `previous_response_id` 只覆盖当前 isolate 内存里
   最近 32 条响应，实例换了就失效（返回 `previous_response_not_found`）。真正的服务端对话
   需要 KV / D1 持久化，与本项目「零额外依赖」的取舍冲突；客户端带完整上下文即可无限多轮
-- **RPM 是软限**：内存计数，多 isolate 下会放大；要精确限流需引入 Durable Objects（本项目刻意不引入）
 - **合并会损失维度**：折成一行后，旧数据在日期 / 模型 / 渠道 / 用户维度上不可再分
 - **令牌存库**：管理令牌与主密钥都在 D1，D1 的访问权限等于服务器权限；需要更强隔离时在
   Worker 前挂 Cloudflare Access

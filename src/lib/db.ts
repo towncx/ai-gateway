@@ -62,13 +62,13 @@ export async function paginate<T>(
 }
 
 /**
- * 写入用量明细并累加计数。
+ * 写入请求日志（排查用）。
+ *
+ * 网关不计费、不累计额度，只记模型、状态码、耗时、错误与 token 用量；
+ * 旧的 cost_usd 列保持数据库默认值 0，代码不再读写。
  *
  * 结算在请求结束时进行，不能失败后阻塞响应，因此调用方需自行 catch；
- * 这里用 batch 保证明细与累加计数在同一次提交内完成。
- *
- * 写入量按「每请求 2~3 行」控制：明细 + 用户额度 + 密钥（额度与最后使用合并成一条）。
- * 高频调用下 last_used_at 会被节流（见 touchKey），避免为了一次展示时间而每请求写一行。
+ * last_used_at 会被节流（见 touchKey），避免为了一次展示时间而每请求写一行。
  */
 export async function recordUsage(db: D1Database, entry: UsageEntry): Promise<void> {
   const stmts: D1PreparedStatement[] = [
@@ -76,9 +76,9 @@ export async function recordUsage(db: D1Database, entry: UsageEntry): Promise<vo
       .prepare(
         `INSERT INTO usage_logs (
            ts, request_id, user_id, key_id, channel_id, model, upstream_model,
-           prompt_tokens, completion_tokens, total_tokens, cached_tokens, cost_usd, estimated,
+           prompt_tokens, completion_tokens, total_tokens, cached_tokens, estimated,
            latency_ms, status_code, stream, error, ip, ua
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .bind(
         Date.now(),
@@ -92,7 +92,6 @@ export async function recordUsage(db: D1Database, entry: UsageEntry): Promise<vo
         entry.completionTokens,
         entry.totalTokens,
         entry.cachedTokens,
-        entry.costUsd,
         entry.estimated,
         entry.latencyMs,
         entry.statusCode,
@@ -103,30 +102,10 @@ export async function recordUsage(db: D1Database, entry: UsageEntry): Promise<vo
       ),
   ];
 
-  const now = Date.now();
-
-  // 无预扣：请求结束时按实际花费一次性累加
-  const cost = entry.costUsd;
-
-  if (entry.userId != null && cost !== 0) {
+  if (entry.keyId != null && entry.touchKey !== false) {
     stmts.push(
-      db
-        .prepare('UPDATE users SET used_usd = used_usd + ?, updated_at = ? WHERE id = ?')
-        .bind(cost, now, entry.userId),
+      db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').bind(Date.now(), entry.keyId),
     );
-  }
-
-  if (entry.keyId != null) {
-    if (cost !== 0) {
-      // used_usd 与 last_used_at 本来就是同一行，合成一条语句，少一次写入
-      stmts.push(
-        db
-          .prepare('UPDATE api_keys SET used_usd = used_usd + ?, last_used_at = ? WHERE id = ?')
-          .bind(cost, now, entry.keyId),
-      );
-    } else if (entry.touchKey !== false) {
-      stmts.push(db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').bind(now, entry.keyId));
-    }
   }
 
   await batch(db, stmts);

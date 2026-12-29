@@ -206,4 +206,83 @@ describe('proxyRequest / 失败原因透传', () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  test('同源渠道遇上游 429 后跳过其余同地址渠道，不连带冷却，并给出限流提示', async () => {
+    const key = 'test-encryption-key-1234567890';
+    const apiKeyEnc = await encryptSecret('sk-upstream', key);
+    const makeChannel = (id: number, name: string, base_url: string) => ({
+      id,
+      name,
+      base_url,
+      api_key_enc: apiKeyEnc,
+      status: 'enabled',
+      priority: 0,
+      weight: 1,
+      allow_all_models: 1,
+      timeout_ms: 30_000,
+      capabilities: '',
+      extra_headers: '{}',
+      inject_usage: 1,
+      fail_count: 0,
+      cooldown_until: 0,
+    });
+    const channels = [
+      makeChannel(1, 's1', 'https://api.example.com'),
+      makeChannel(2, 's2', 'https://api.example.com/'),
+      makeChannel(3, 's3', 'https://other.example.com'),
+    ];
+    const writes: string[] = [];
+    const env = {
+      ENCRYPTION_KEY: key,
+      DB: {
+        prepare(sql: string) {
+          return {
+            bind() {
+              return {
+                all: async () => ({
+                  results: sql.includes('FROM channels') ? channels : [],
+                }),
+                run: async () => {
+                  writes.push(sql);
+                  return { meta: { changes: 1 } };
+                },
+              };
+            },
+          };
+        },
+      },
+    } as unknown as Parameters<typeof proxyRequest>[0];
+
+    let fetchCalls = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      fetchCalls++;
+      return new Response('{"error":{"message":"resource pool tpm exhausted","code":"8"}}', {
+        status: 429,
+      });
+    }) as typeof fetch;
+    try {
+      await proxyRequest(env, {
+        model: 'some-model',
+        endpoint: '/chat/completions',
+        body: { messages: [{ role: 'user', content: 'hi' }] },
+        stream: false,
+      }).then(
+        () => { throw new Error('should have failed'); },
+        (err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          expect(message).toContain('尝试 2 个渠道');
+          // 同地址的 s1/s2 只有一个会被真正尝试，另一个进入跳过清单
+          expect(/s[12]（同地址渠道已触发上游限流，跳过）/.test(message)).toBe(true);
+          expect(message).toContain('resource pool tpm exhausted');
+          expect(message).toContain('上游返回 429');
+        },
+      );
+      // 只有真正打到上游的 2 个渠道被冷却，跳过的 s2 不写库
+      expect(fetchCalls).toBe(2);
+      expect(writes).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

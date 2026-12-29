@@ -34,7 +34,7 @@ import { channelProtocols } from './protocols.js';
 import type { ChannelRow, Env } from '../types.js';
 
 /**
- * 计费旁路保留的 SSE 文本上限（字符）。
+ * 用量旁路保留的 SSE 文本上限（字符）。
  *
  * 只用于「上游没返回 usage」时的兜底估算，而 usage 块永远在流的末尾，因此超出后
  * 保留末尾即可。上限取 100 万字符 —— 单次回答的 token 上限换算过来也到不了这个量级。
@@ -77,9 +77,18 @@ export interface ChannelCandidate {
  * 只用来把真实原因带回 proxyRequest 汇总到 502 错误里，调用方不要重复 markChannelFailure。
  */
 class ChannelAttemptFailed extends Error {
-  constructor(reason: string) {
+  /** 失败分类（rate_limit / daily_quota / channel_auth / upstream / model_missing），供调用方决定是否跳过同地址渠道 */
+  readonly kind: string;
+
+  constructor(reason: string, kind = 'upstream') {
     super(reason);
+    this.kind = kind;
   }
+}
+
+/** 同源渠道去重用的地址键：忽略尾斜杠与大小写 */
+function baseUrlKey(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, '').toLowerCase();
 }
 
 // ---------------------------------------------------------------- 渠道选择
@@ -723,6 +732,9 @@ export async function proxyRequest(env: Env, opts: ProxyOptions): Promise<ProxyO
   const errors: string[] = [];
   // 被跳过的渠道（不认这个协议 / 明确让换别的端点）单独记一份，错误提示要用
   const skipped: string[] = [];
+  // 因上游 429（尤其是共享资源池 TPM/RPM 耗尽）失败过的 base_url：
+  // 同地址的其他渠道共享同一个上游配额，再打一遍只会继续消耗配额并把多余渠道一起冷却
+  const rateLimitedUrls = new Set<string>();
   let attempts = 0;
   // 失败切换时同一份请求体不必反复序列化。键只取「端点 + 上游模型名 + 是否注入 usage」，
   // 其余字段都来自不可变的 opts.body
@@ -731,6 +743,12 @@ export async function proxyRequest(env: Env, opts: ProxyOptions): Promise<ProxyO
   for (const { channel, upstreamModel } of candidates) {
     // 客户端已经走了，没必要再试其他渠道
     if (opts.signal?.aborted) throw clientClosed();
+
+    const baseKey = baseUrlKey(channel.base_url);
+    if (rateLimitedUrls.has(baseKey)) {
+      skipped.push(`${channel.name}（同地址渠道已触发上游限流，跳过）`);
+      continue;
+    }
 
     attempts++;
     try {
@@ -747,6 +765,8 @@ export async function proxyRequest(env: Env, opts: ProxyOptions): Promise<ProxyO
       // ChannelAttemptFailed 已由 attemptChannel 记过故障或判定为协议跳过，不重复写库
       if (!(err instanceof ChannelAttemptFailed)) {
         await markChannelFailure(env, channel, message);
+      } else if (err.kind === 'rate_limit' || err.kind === 'daily_quota') {
+        rateLimitedUrls.add(baseKey);
       }
     }
   }
@@ -763,6 +783,11 @@ function proxyFailureHint(errors: string[]): string {
   if (errors.some((e) => /HTTP 404\b/.test(e))) {
     hints.push(
       '上游普遍报「模型不存在」：请核对渠道的模型映射 upstream_model 是否与上游 /v1/models 的 ID 完全一致（含大小写、日期后缀），或补齐映射后关闭「允许未登记的模型直接透传」，避免把下游别名原样发给上游。',
+    );
+  }
+  if (errors.some((e) => /HTTP 429\b/.test(e))) {
+    hints.push(
+      '上游返回 429（限流 / 资源池配额耗尽）：多个渠道指向同一上游地址时共享同一份配额，重复建渠道不会增加上限；请降低并发、错开大上下文请求，或把渠道分散到不同上游资源池。',
     );
   }
   for (const code of [525, 526, 522, 521, 523, 524, 520]) {
@@ -812,7 +837,7 @@ async function attemptChannel(
   if (payload === undefined) {
     const body: Record<string, unknown> = { ...target.body, model: upstreamModel };
     if (injectUsage) {
-      // OpenAI 系接口默认不在流式响应里返回 usage，需显式开启才能精确计费
+      // OpenAI 系接口默认不在流式响应里返回 usage，需显式开启才能精确统计
       const existing = body.stream_options;
       body.stream_options =
         existing && typeof existing === 'object' && !Array.isArray(existing)
@@ -857,7 +882,7 @@ async function attemptChannel(
       : `网络错误: ${message}`;
     // 连接失败 / 响应头超时是确定性的瞬时故障，立刻短冷却，别让后续请求反复等满超时
     await markChannelFailure(env, channel, reason, TRANSIENT_COOLDOWN_MS);
-    throw new ChannelAttemptFailed(reason);
+    throw new ChannelAttemptFailed(reason, 'upstream');
   }
   clearTimeout(deadlineTimer);
 
@@ -913,7 +938,7 @@ async function attemptChannel(
       } else {
         await markChannelFailure(env, channel, message, verdict.cooldownMs);
       }
-      throw new ChannelAttemptFailed(message);
+      throw new ChannelAttemptFailed(message, verdict.kind);
     }
 
     // 调用方的问题（参数非法等）直接回传，避免在多个渠道上重复触发同样的失败
@@ -1001,7 +1026,7 @@ async function jsonResponse(
 }
 
 /**
- * 流式：原样透传 SSE，同时旁路解析 usage / 累计文本用于计费。
+ * 流式：原样透传 SSE，同时旁路解析 usage / 累计文本用于用量统计。
  *
  * 三条出口都必须结算用量，否则会出现「流量确实发生了、后台却什么都没有」的黑洞：
  *   1. 上游正常读完        done   —— 结算后关闭
@@ -1009,7 +1034,7 @@ async function jsonResponse(
  *   3. 上游中断 / 空闲超时 error  —— 结算并把原因写进 usage_logs.error
  *
  * 第 3 条以前是漏洞：写端被 abort 时 TransformStream 既不调用 flush 也不调用 cancel，
- * usage 永不 resolve，于是断流在后台完全不可见、也不计费 —— 而那正是最需要排查的故障。
+ * usage 永不 resolve，于是断流在后台完全不可见、也不统计用量 —— 而那正是最需要排查的故障。
  *
  * idleMs 是「多久收不到任何数据就放弃」，不是流的总时长。Cloudflare 对 HTTP 请求的
  * 时长没有上限，1M 上下文的长生成可以跑几十分钟；但上游挂死时必须能回收连接，
@@ -1090,7 +1115,7 @@ function streamResponse(
           try {
             collector.push(decoder.decode());
           } catch {
-            /* 计费解析失败不应影响收尾 */
+            /* 用量解析失败不应影响收尾 */
           }
           settle(null);
           c.close();
@@ -1101,7 +1126,7 @@ function streamResponse(
         try {
           collector.push(decoder.decode(value, { stream: true }));
         } catch {
-          // 计费解析失败不应影响数据透传
+          // 用量解析失败不应影响数据透传
         }
       } catch (err) {
         clearIdle();
@@ -1133,7 +1158,7 @@ function streamResponse(
 }
 
 /**
- * 计费旁路。
+ * 用量旁路。
  *
  * 以前是「每条 SSE 行都 JSON.parse」：实测 8000 个片段（约 1.5MB）要 6.2ms CPU，
  * 而 Workers 免费版每次调用只有 10ms —— 长回答会直接把预算吃光。现在只把解码后的

@@ -12,7 +12,7 @@
  * 为什么值得翻译：Claude Code / Cline / Anthropic SDK 只会说 Messages 协议，
  * 而后面的聚合上游大多只认 /chat/completions。网关不翻译，这些客户端就接不进来。
  *
- * 计费仍归一到 TokenUsage，下游看到的是标准 Anthropic usage
+ * 用量统计仍归一到 TokenUsage，下游看到的是标准 Anthropic usage
  * （input_tokens / output_tokens / cache_read_input_tokens）。
  */
 
@@ -240,7 +240,7 @@ export function buildChatRequestFromAnthropic(body: Json, upstreamModel: string,
 
 // ================================================================ 响应：Chat → Messages
 
-/** Anthropic 的 usage 与 OpenAI 的计费口径不同：缓存读写要分别算进输入 */
+/** Anthropic 的 usage 与 OpenAI 的字段口径不同：缓存读写要分别算进输入 */
 export function extractAnthropicUsage(raw: unknown): TokenUsage | null {
   if (!isObject(raw)) return null;
   const input = num(raw.input_tokens) ?? 0;

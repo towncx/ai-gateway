@@ -25,9 +25,6 @@ export interface UserRow {
   email: string | null;
   note: string | null;
   status: string;
-  quota_usd: number;
-  used_usd: number;
-  rpm_limit: number;
   created_at: number;
   updated_at: number;
 }
@@ -42,9 +39,6 @@ export interface ApiKeyRow {
   /** null = 全部模型；JSON 数组 = 仅指定模型（空数组禁止全部）。 */
   allowed_models: string | null;
   status: string;
-  quota_usd: number;
-  used_usd: number;
-  rpm_limit: number;
   expires_at: number | null;
   last_used_at: number | null;
   created_at: number;
@@ -84,10 +78,6 @@ export interface ModelRow {
   display_name: string;
   description: string;
   enabled: number;
-  prompt_price: number;
-  completion_price: number;
-  /** 缓存命中的输入单价（美元 / 1M token）。null = 不区分缓存，按 prompt_price 计 */
-  cache_hit_price: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -97,7 +87,7 @@ export interface AuthContext {
   user: UserRow;
 }
 
-/** 一次请求的用量结算信息 */
+/** 一次请求的排查日志信息 */
 export interface UsageEntry {
   requestId: string;
   userId: number | null;
@@ -110,7 +100,6 @@ export interface UsageEntry {
   totalTokens: number;
   /** 输入 token 中命中上游前缀缓存的部分 */
   cachedTokens: number;
-  costUsd: number;
   estimated: number;
   latencyMs: number;
   statusCode: number;

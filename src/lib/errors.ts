@@ -57,12 +57,6 @@ export const notFound = (message: string): ApiError =>
 export const conflict = (message: string): ApiError =>
   new ApiError(409, message, 'invalid_request_error', 'conflict');
 
-export const quotaExceeded = (message: string): ApiError =>
-  new ApiError(429, message, 'insufficient_quota', 'insufficient_quota');
-
-export const rateLimited = (message: string): ApiError =>
-  new ApiError(429, message, 'rate_limit_exceeded', 'rate_limit_exceeded');
-
 export const upstreamError = (message: string, status = 502): ApiError =>
   new ApiError(status, message, 'api_error', 'upstream_error');
 

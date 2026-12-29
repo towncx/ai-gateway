@@ -8,7 +8,7 @@
  *   * 协议适配：/v1/responses 允许「原生优先、自动降级」—— 渠道支持上游 /responses
  *     就原样转发，不支持就在网关内翻译成 /chat/completions 再翻回来（见 lib/responses.ts）。
  *
- * 转发前做鉴权与模型白名单校验，响应结束后按实际用量结算。
+ * 转发前做鉴权与模型白名单校验，响应结束后写请求日志。
  */
 
 import { authenticate } from '../lib/auth.js';
@@ -23,12 +23,7 @@ import {
   toAnthropicRequest,
   validateMessagesBody,
 } from '../lib/anthropic.js';
-import {
-  computeCost,
-  emptyUsage,
-  estimateTokensFromBody,
-  type TokenUsage,
-} from '../lib/billing.js';
+import { emptyUsage, estimateTokensFromBody, type TokenUsage } from '../lib/billing.js';
 import { all, first, getModel, recordUsage } from '../lib/db.js';
 import { ApiError, badRequest, errorResponse, notFound } from '../lib/errors.js';
 import { canUseModel, parseAllowedModels } from '../lib/modelAccess.js';
@@ -48,7 +43,7 @@ import {
   type RouteContext,
   type RouteTarget,
 } from '../lib/upstream.js';
-import type { ChannelRow, Env, ModelRow, UsageEntry } from '../types.js';
+import type { AuthContext, ChannelRow, Env, ModelRow, UsageEntry } from '../types.js';
 
 /** 下游 API 的版本前缀。转发前需要剥掉，由 buildUpstreamUrl 按上游 base_url 决定是否补回 */
 const DOWNSTREAM_PREFIX = '/v1';
@@ -76,7 +71,7 @@ const DEFAULT_ANTHROPIC_VERSION = ANTHROPIC_VERSION;
 export { channelProtocols } from '../lib/protocols.js';
 
 export async function handleModels(request: Request, env: Env): Promise<Response> {
-  const { ctx: auth } = await authenticate(request, env);
+  const auth = await authenticate(request, env);
 
   const models = await all<ModelRow>(
     env.DB.prepare('SELECT * FROM models WHERE enabled = 1 ORDER BY id ASC'),
@@ -106,14 +101,7 @@ export async function handleModels(request: Request, env: Env): Promise<Response
       permission: [],
       root: m.id,
       parent: null,
-      // 以下字段非 OpenAI 标准，便于调用方了解计费口径
       display_name: m.display_name || m.id,
-      pricing: {
-        prompt_usd_per_1m: m.prompt_price,
-        completion_usd_per_1m: m.completion_price,
-        // 缓存命中部分的单价；null 表示未单独设置，命中部分仍按 prompt_usd_per_1m 计
-        cache_hit_usd_per_1m: m.cache_hit_price ?? null,
-      },
     })),
   });
 }
@@ -122,7 +110,7 @@ export async function handleModels(request: Request, env: Env): Promise<Response
  * `POST /v1/messages/count_tokens`
  *
  * Anthropic SDK / Claude Code 在发送长上下文前会先探一次 token 数。这里不做
- * 真实分词（没有 tokenizer），按与计费估算同一套口径（billing.estimateTokens）
+ * 真实分词（没有 tokenizer），按与日志估算同一套口径（billing.estimateTokens）
  * 给个数 —— 客户端只用它来决定是否压缩上下文，误差不影响正确性。
  */
 export async function handleCountTokens(request: Request, env: Env): Promise<Response> {
@@ -209,7 +197,7 @@ function cacheResponse(userId: number, responseId: string, payload: Record<strin
  * 避免用 id 探测别人的请求。
  */
 export async function handleGetResponse(request: Request, env: Env): Promise<Response> {
-  const { ctx: auth } = await authenticate(request, env);
+  const auth = await authenticate(request, env);
   const url = new URL(request.url);
   const id = decodeURIComponent(url.pathname.replace(/\/+$/, '').split('/').pop() ?? '');
   const hit = id ? responseCache.get(id) : undefined;
@@ -291,6 +279,8 @@ export async function handleProxy(
   request: Request,
   env: Env,
   ctx: BackgroundTasks,
+  /** 管理后台代选 Key 时传入已校验的上下文，跳过 Bearer 明文解析 */
+  authOverride?: AuthContext,
 ): Promise<Response> {
   const started = Date.now();
   let userId: number | null = null;
@@ -307,7 +297,7 @@ export async function handleProxy(
   const ua = request.headers.get('user-agent') ?? '';
 
   try {
-    const { ctx: auth } = await authenticate(request, env);
+    const auth = authOverride ?? (await authenticate(request, env));
     userId = auth.user.id;
     keyId = auth.key.id;
     // 鉴权时已经读到该密钥，顺带判断「最后使用时间」是否值得再写一次
@@ -597,7 +587,6 @@ export async function handleProxy(
         ip,
         ua,
         touchKey,
-        modelRow,
         body,
       }),
     );
@@ -625,7 +614,6 @@ export async function handleProxy(
           completionTokens: 0,
           totalTokens: 0,
           cachedTokens: 0,
-          costUsd: 0,
           estimated: 0,
           latencyMs: Date.now() - started,
           statusCode: status,
@@ -887,7 +875,6 @@ interface SettleContext {
   ip: string;
   ua: string;
   touchKey: boolean;
-  modelRow: ModelRow;
   body: Record<string, unknown>;
 }
 
@@ -919,8 +906,6 @@ async function settleUsage(
     };
   }
 
-  const cost = computeCost(c.modelRow, usage);
-
   const entry: UsageEntry = {
     requestId: c.requestId,
     userId: c.userId,
@@ -932,7 +917,6 @@ async function settleUsage(
     completionTokens: usage.completionTokens,
     totalTokens: usage.totalTokens,
     cachedTokens: usage.cachedTokens,
-    costUsd: cost,
     estimated: usage.estimated ? 1 : 0,
     latencyMs: c.latencyMs,
     statusCode: c.statusCode,

@@ -17,6 +17,7 @@ import {
   requireAdmin,
   verifyAdminToken,
 } from '../lib/adminAuth.js';
+import { authenticateKey } from '../lib/auth.js';
 import {
   DEFAULT_SITE_NAME,
   assertEncryptionKeyUsable,
@@ -33,6 +34,7 @@ import { DAY_MS } from '../lib/maintenance.js';
 import { parseAllowedModels, validateAllowedModels } from '../lib/modelAccess.js';
 import { normalizeCapabilities } from '../lib/protocols.js';
 import { probeModels } from '../lib/upstream.js';
+import { handleProxy } from './openai.js';
 import {
   asBool,
   asEnum,
@@ -208,7 +210,6 @@ adminApi.get('/dashboard', async (c) => {
       requests: number;
       errors: number;
       tokens: number;
-      cost: number;
       prompt_tokens: number;
       cached_tokens: number;
     }>(
@@ -219,7 +220,6 @@ adminApi.get('/dashboard', async (c) => {
                 ${REQ_COUNT('l.')} AS requests,
                 ${ERR_COUNT('l.')} AS errors,
                 COALESCE(SUM(l.total_tokens), 0) AS tokens,
-                COALESCE(SUM(l.cost_usd), 0) AS cost,
                 COALESCE(SUM(l.prompt_tokens), 0) AS prompt_tokens,
                 COALESCE(SUM(l.cached_tokens), 0) AS cached_tokens
            FROM usage_logs l
@@ -251,16 +251,14 @@ adminApi.get('/dashboard', async (c) => {
     requests: number;
     errors: number;
     tokens: number;
-    cost: number;
     prompt_tokens: number;
     cached_tokens: number;
   }
-  const zero = (): Agg => ({ requests: 0, errors: 0, tokens: 0, cost: 0, prompt_tokens: 0, cached_tokens: 0 });
+  const zero = (): Agg => ({ requests: 0, errors: 0, tokens: 0, prompt_tokens: 0, cached_tokens: 0 });
   const add = (a: Agg, r: Agg): void => {
     a.requests += r.requests;
     a.errors += r.errors;
     a.tokens += r.tokens;
-    a.cost += r.cost;
     a.prompt_tokens += r.prompt_tokens;
     a.cached_tokens += r.cached_tokens;
   };
@@ -355,11 +353,10 @@ adminApi.get('/dashboard', async (c) => {
       requests: s.requests + d.requests,
       errors: s.errors + d.errors,
       tokens: s.tokens + d.tokens,
-      cost: s.cost + d.cost,
       prompt_tokens: s.prompt_tokens + d.prompt_tokens,
       cached_tokens: s.cached_tokens + d.cached_tokens,
     }),
-    { requests: 0, errors: 0, tokens: 0, cost: 0, prompt_tokens: 0, cached_tokens: 0 },
+    { requests: 0, errors: 0, tokens: 0, prompt_tokens: 0, cached_tokens: 0 },
   );
 
   // 缓存命中率：命中输入 token / 全部输入 token
@@ -522,9 +519,8 @@ function parseCapabilities(raw: unknown): string {
 /**
  * 自动登记下游模型。
  *
- * 新增渠道时通常一次选中多个模型，逐个去「模型与定价」页手工登记很繁琐。
- * 这里把映射里尚不存在的下游模型名补进 models 表，单价留 0（不产生费用），
- * 之后可在模型页调整。返回实际新建的模型名。
+ * 新增渠道时通常一次选中多个模型，逐个去「模型」页手工登记很繁琐。
+ * 这里把映射里尚不存在的下游模型名补进 models 表，返回实际新建的模型名。
  */
 async function registerMissingModels(
   env: Env,
@@ -544,8 +540,8 @@ async function registerMissingModels(
   const now = Date.now();
   const stmts = missing.map((id) =>
     env.DB.prepare(
-      `INSERT INTO models (id, display_name, description, enabled, prompt_price, completion_price, created_at, updated_at)
-       VALUES (?,?,'',1,0,0,?,?)`,
+      `INSERT INTO models (id, display_name, description, enabled, created_at, updated_at)
+       VALUES (?,?,'',1,?,?)`,
     ).bind(id, id, now, now),
   );
   await env.DB.batch(stmts);
@@ -794,17 +790,6 @@ async function replaceChannelModels(env: Env, channelId: number, models: Record<
 
 // ---------------------------------------------------------------- 模型
 
-/**
- * 解析「可空数字」字段。
- *
- * 用于 cache_hit_price 这类语义上允许「未设置」的字段：
- * undefined / null / 空串 → null（表示不区分缓存），其余走正常数字校验。
- */
-function asNullableNumber(value: unknown, field: string, max = 100_000): number | null {
-  if (value === undefined || value === null || value === '') return null;
-  return asNumber(value, field, { min: 0, max });
-}
-
 adminApi.get('/models', async (c) => {
   const rows = await all<ModelRow>(c.env.DB.prepare('SELECT * FROM models ORDER BY id ASC'));
   const stats = await all<{
@@ -832,10 +817,6 @@ adminApi.get('/models', async (c) => {
         display_name: r.display_name,
         description: r.description,
         enabled: r.enabled === 1,
-        prompt_price: r.prompt_price,
-        completion_price: r.completion_price,
-        // null 表示未单独设置缓存价，命中部分按 prompt_price 计
-        cache_hit_price: r.cache_hit_price ?? null,
         requests_7d: s?.requests ?? 0,
         prompt_tokens_7d: promptTokens,
         cached_tokens_7d: cachedTokens,
@@ -857,18 +838,14 @@ adminApi.post('/models', async (c) => {
   if (exists) throw conflict(`模型「${id}」已存在`);
 
   await env.DB.prepare(
-    `INSERT INTO models
-       (id, display_name, description, enabled, prompt_price, completion_price, cache_hit_price, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO models (id, display_name, description, enabled, created_at, updated_at)
+     VALUES (?,?,?,?,?,?)`,
   )
     .bind(
       id,
       asOptionalString(body.display_name, 'display_name', 200) ?? id,
       asOptionalString(body.description, 'description', 1000) ?? '',
       asBool(body.enabled, true) ? 1 : 0,
-      asNumber(body.prompt_price, 'prompt_price', { min: 0, max: 100_000, fallback: 0 }),
-      asNumber(body.completion_price, 'completion_price', { min: 0, max: 100_000, fallback: 0 }),
-      asNullableNumber(body.cache_hit_price, 'cache_hit_price'),
       now,
       now,
     )
@@ -885,24 +862,13 @@ adminApi.put('/models/:id', async (c) => {
 
   const body = (await c.req.json()) as Record<string, unknown>;
   await env.DB.prepare(
-    `UPDATE models SET display_name = ?, description = ?, enabled = ?,
-            prompt_price = ?, completion_price = ?, cache_hit_price = ?, updated_at = ?
+    `UPDATE models SET display_name = ?, description = ?, enabled = ?, updated_at = ?
       WHERE id = ?`,
   )
     .bind(
       asOptionalString(body.display_name, 'display_name', 200) ?? existing.display_name,
       asOptionalString(body.description, 'description', 1000) ?? existing.description,
       body.enabled === undefined ? existing.enabled : asBool(body.enabled, true) ? 1 : 0,
-      asNumber(body.prompt_price, 'prompt_price', { min: 0, max: 100_000, fallback: existing.prompt_price }),
-      asNumber(body.completion_price, 'completion_price', {
-        min: 0,
-        max: 100_000,
-        fallback: existing.completion_price,
-      }),
-      // 显式传 null / '' 表示清除缓存价，回到「不区分缓存」
-      body.cache_hit_price === undefined
-        ? (existing.cache_hit_price ?? null)
-        : asNullableNumber(body.cache_hit_price, 'cache_hit_price'),
       Date.now(),
       id,
     )
@@ -973,7 +939,16 @@ adminApi.get('/users', async (c) => {
   const keyCount = new Map(counts.map((x) => [x.user_id, x.n]));
 
   return c.json({
-    items: items.map((u) => ({ ...u, key_count: keyCount.get(u.id) ?? 0 })),
+    items: items.map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      note: u.note,
+      status: u.status,
+      created_at: u.created_at,
+      updated_at: u.updated_at,
+      key_count: keyCount.get(u.id) ?? 0,
+    })),
     total,
   });
 });
@@ -984,16 +959,14 @@ adminApi.post('/users', async (c) => {
   const now = Date.now();
 
   const result = await env.DB.prepare(
-    `INSERT INTO users (name, email, note, status, quota_usd, used_usd, rpm_limit, created_at, updated_at)
-     VALUES (?,?,?,?,?,0,?,?,?)`,
+    `INSERT INTO users (name, email, note, status, created_at, updated_at)
+     VALUES (?,?,?,?,?,?)`,
   )
     .bind(
       asString(body.name, 'name', { max: 100 }),
       asOptionalString(body.email, 'email', 200),
       asOptionalString(body.note, 'note', 1000),
       asEnum(body.status, 'status', ['active', 'disabled'] as const, 'active'),
-      asNumber(body.quota_usd, 'quota_usd', { min: 0, max: 1e7, fallback: 0 }),
-      asNumber(body.rpm_limit, 'rpm_limit', { min: 0, max: 100_000, fallback: 0 }),
       now,
       now,
     )
@@ -1010,8 +983,7 @@ adminApi.put('/users/:id', async (c) => {
 
   const body = (await c.req.json()) as Record<string, unknown>;
   await env.DB.prepare(
-    `UPDATE users SET name = ?, email = ?, note = ?, status = ?, quota_usd = ?,
-            rpm_limit = ?, updated_at = ? WHERE id = ?`,
+    `UPDATE users SET name = ?, email = ?, note = ?, status = ?, updated_at = ? WHERE id = ?`,
   )
     .bind(
       asOptionalString(body.name, 'name', 100) ?? existing.name,
@@ -1020,24 +992,11 @@ adminApi.put('/users/:id', async (c) => {
       body.status === undefined
         ? existing.status
         : asEnum(body.status, 'status', ['active', 'disabled'] as const, 'active'),
-      asNumber(body.quota_usd, 'quota_usd', { min: 0, max: 1e7, fallback: existing.quota_usd }),
-      asNumber(body.rpm_limit, 'rpm_limit', { min: 0, max: 100_000, fallback: existing.rpm_limit }),
       Date.now(),
       id,
     )
     .run();
 
-  return c.json({ ok: true });
-});
-
-/** 将已用额度归零，用于新账期开始 */
-adminApi.post('/users/:id/reset-usage', async (c) => {
-  const env = c.env;
-  const id = asId(c.req.param('id'));
-  await env.DB.batch([
-    env.DB.prepare('UPDATE users SET used_usd = 0, updated_at = ? WHERE id = ?').bind(Date.now(), id),
-    env.DB.prepare('UPDATE api_keys SET used_usd = 0 WHERE user_id = ?').bind(id),
-  ]);
   return c.json({ ok: true });
 });
 
@@ -1098,9 +1057,6 @@ adminApi.get('/keys', async (c) => {
       key_display: `${k.key_prefix}...${k.key_last4}`,
       allowed_models: parseAllowedModels(k.allowed_models),
       status: k.status,
-      quota_usd: k.quota_usd,
-      used_usd: k.used_usd,
-      rpm_limit: k.rpm_limit,
       expires_at: k.expires_at,
       last_used_at: k.last_used_at,
       created_at: k.created_at,
@@ -1124,9 +1080,9 @@ adminApi.post('/keys', async (c) => {
     : null;
 
   const result = await env.DB.prepare(
-    `INSERT INTO api_keys (user_id, name, key_hash, key_prefix, key_last4, status, quota_usd,
-                           used_usd, rpm_limit, expires_at, created_at, allowed_models)
-     VALUES (?,?,?,?,?,?,?,0,?,?,?,?)`,
+    `INSERT INTO api_keys (user_id, name, key_hash, key_prefix, key_last4, status,
+                           expires_at, created_at, allowed_models)
+     VALUES (?,?,?,?,?,?,?,?,?)`,
   )
     .bind(
       userId,
@@ -1135,8 +1091,6 @@ adminApi.post('/keys', async (c) => {
       plaintext.slice(0, 7),
       plaintext.slice(-4),
       asEnum(body.status, 'status', ['active', 'disabled'] as const, 'active'),
-      asNumber(body.quota_usd, 'quota_usd', { min: 0, max: 1e7, fallback: 0 }),
-      asNumber(body.rpm_limit, 'rpm_limit', { min: 0, max: 100_000, fallback: 0 }),
       expiresAt,
       Date.now(),
       body.allowed_models === undefined || body.allowed_models === null
@@ -1157,16 +1111,13 @@ adminApi.put('/keys/:id', async (c) => {
 
   const body = (await c.req.json()) as Record<string, unknown>;
   await env.DB.prepare(
-    `UPDATE api_keys SET name = ?, status = ?, quota_usd = ?, rpm_limit = ?, expires_at = ?,
-                         allowed_models = ? WHERE id = ?`,
+    `UPDATE api_keys SET name = ?, status = ?, expires_at = ?, allowed_models = ? WHERE id = ?`,
   )
     .bind(
       body.name === undefined ? existing.name : asOptionalString(body.name, 'name', 100) ?? '',
       body.status === undefined
         ? existing.status
         : asEnum(body.status, 'status', ['active', 'disabled'] as const, 'active'),
-      asNumber(body.quota_usd, 'quota_usd', { min: 0, max: 1e7, fallback: existing.quota_usd }),
-      asNumber(body.rpm_limit, 'rpm_limit', { min: 0, max: 100_000, fallback: existing.rpm_limit }),
       body.expires_at === undefined || body.expires_at === null || body.expires_at === ''
         ? null
         : asNumber(body.expires_at, 'expires_at', { min: 0 }),
@@ -1179,13 +1130,6 @@ adminApi.put('/keys/:id', async (c) => {
     )
     .run();
 
-  return c.json({ ok: true });
-});
-
-adminApi.post('/keys/:id/reset-usage', async (c) => {
-  await run(
-    c.env.DB.prepare('UPDATE api_keys SET used_usd = 0 WHERE id = ?').bind(asId(c.req.param('id'))),
-  );
   return c.json({ ok: true });
 });
 
@@ -1266,7 +1210,7 @@ adminApi.get('/usage/logs', async (c) => {
   const { items, total } = await paginate<Record<string, unknown>>(env.DB, {
     select: `l.request_id, l.ts, l.user_id, l.key_id, l.channel_id, l.model, l.upstream_model,
              l.prompt_tokens, l.completion_tokens, l.total_tokens, l.cached_tokens,
-             l.cost_usd, l.estimated, l.meta,
+             l.estimated, l.meta,
              l.latency_ms, l.status_code, l.stream, l.error, l.ip,
              u.name AS user_name, c.name AS channel_name`,
     from: 'usage_logs l LEFT JOIN users u ON u.id = l.user_id LEFT JOIN channels c ON c.id = l.channel_id',
@@ -1488,7 +1432,6 @@ adminApi.post('/maintenance/merge', async (c) => {
     completion_tokens: number;
     total_tokens: number;
     cached_tokens: number;
-    cost_usd: number;
     estimated: number;
     latency_ms: number;
     /** json_group_array 的结果：折了几行就有几个元素 */
@@ -1505,7 +1448,6 @@ adminApi.post('/maintenance/merge', async (c) => {
                 COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
                 COALESCE(SUM(total_tokens), 0) AS total_tokens,
                 COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-                COALESCE(SUM(cost_usd), 0) AS cost_usd,
                 COALESCE(MAX(estimated), 0) AS estimated,
                 COALESCE(SUM(latency_ms), 0) AS latency_ms,
                 json_group_array(ip) AS ips,
@@ -1555,9 +1497,9 @@ adminApi.post('/maintenance/merge', async (c) => {
     db.prepare(
       `INSERT INTO usage_logs (
          ts, request_id, user_id, key_id, channel_id, model, upstream_model,
-         prompt_tokens, completion_tokens, total_tokens, cached_tokens, cost_usd, estimated,
+         prompt_tokens, completion_tokens, total_tokens, cached_tokens, estimated,
          latency_ms, status_code, stream, error, ip, ua, meta
-       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,NULL,?,?,?)`,
+       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,NULL,?,?,?)`,
     ).bind(
       folded.last_ts ?? cutoff - 1,
       // 汇总行也是"一次请求"，所以给标准 UUID；它是汇总这件事由 meta.merged 标记
@@ -1571,7 +1513,6 @@ adminApi.post('/maintenance/merge', async (c) => {
       folded.completion_tokens,
       folded.total_tokens,
       cached,
-      folded.cost_usd,
       folded.estimated,
       folded.latency_ms,
       folded.errors > 0 ? 500 : 200,
@@ -1745,5 +1686,60 @@ adminApi.get('/maintenance/backups/download', async (c) => {
   });
 });
 
+
+/**
+ * 后台「测试 Chat」留空 API Key 时的代理入口。
+ *
+ * 下游 Key 明文只在签发时返回一次，后台无法从数据库还原；这里由管理员会话授权，
+ * 按后台「API 密钥」列表顺序选第一条当前可用的 Key，用它的身份真实走一遍转发链路
+ * （状态、过期、模型白名单、渠道选路与请求日志全部生效），
+ * 响应头只回传该 Key 的掩码，不泄漏明文。
+ */
+adminApi.post('/test-chat', async (c) => {
+  const env = c.env;
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const model = asString(body.model, 'model', { max: 200 });
+  const messages = body.messages;
+  if (!Array.isArray(messages) || messages.length === 0) {
+    throw badRequest('缺少必填字段 messages', 'messages');
+  }
+  const stream = asBool(body.stream, false);
+
+  const key = await first<ApiKeyRow>(
+    env.DB.prepare(
+      `SELECT k.* FROM api_keys k JOIN users u ON u.id = k.user_id
+        WHERE k.status = 'active' AND u.status = 'active'
+          AND (k.expires_at IS NULL OR k.expires_at > ?)
+        ORDER BY k.id DESC LIMIT 1`,
+    ).bind(Date.now()),
+  );
+  if (!key) throw badRequest('没有可用的 API Key，请先签发或启用一个密钥');
+  const user = await first<UserRow>(
+    env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(key.user_id),
+  );
+  if (!user) throw badRequest('该 API Key 所属用户不存在');
+
+  const auth = authenticateKey(key, user);
+  const headers = new Headers({ 'content-type': 'application/json' });
+  for (const h of ['cf-connecting-ip', 'user-agent']) {
+    const v = c.req.raw.headers.get(h);
+    if (v) headers.set(h, v);
+  }
+  const proxyReq = new Request(new URL('/v1/chat/completions', c.req.url), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ model, messages, stream }),
+    signal: c.req.raw.signal,
+  });
+  const res = await handleProxy(
+    proxyReq,
+    env,
+    { waitUntil: (p) => c.executionCtx.waitUntil(p) },
+    auth,
+  );
+  const outHeaders = new Headers(res.headers);
+  outHeaders.set('x-gateway-test-key', `${key.key_prefix}...${key.key_last4}`);
+  return new Response(res.body, { status: res.status, headers: outHeaders });
+});
 
 export { forbidden };

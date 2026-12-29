@@ -98,7 +98,7 @@ export function normalizeCapabilities(raw: unknown): string {
  * 上游回复是不是「你该用另一个端点」。
  *
  * 只认明确指向协议/端点的说法，普通的 400（参数错、内容违规）不算 —— 那种
- * 换渠道重投只会把同一个错误再吃一遍，还白花一次额度。
+ * 换渠道重投只会把同一个错误再吃一遍，还白花一次请求。
  */
 const WRONG_PROTOCOL_RE =
   /请改用|does not support \/v1\/(?:responses|chat\/completions|messages)|please use \/v1\/(?:responses|chat\/completions|messages)|only supports? \/v1\/(?:responses|chat\/completions)|不支持 \/v1\/(?:responses|chat\/completions|messages)/i;

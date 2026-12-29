@@ -24,7 +24,6 @@ import { getSetting } from './lib/db.js';
 import { apiErrorPayload, renderSetupPage } from './lib/setup.js';
 import { errorResponse } from './lib/errors.js';
 import { adminApi } from './routes/admin.js';
-import { handleUserBalance } from './routes/balance.js';
 import {
   handleCountTokens,
   handleGetResponse,
@@ -164,10 +163,8 @@ const corsOptions = {
   maxAge: 86_400,
 };
 
-// /v1/* 覆盖转发与 /v1/user/balance；/user/* 覆盖裸路径的余额查询，
-// 两条路径都要带 CORS，否则浏览器端只有带 /v1 的那种写法能用
+// /v1/* 覆盖模型列表与转发，带 CORS 让浏览器端客户端能调用
 app.use('/v1/*', cors(corsOptions));
-app.use('/user/*', cors(corsOptions));
 
 // ---------------------------------------------------------------- 管理后台
 
@@ -259,13 +256,6 @@ app.get('/', async (c) => {
 app.get('/healthz', (c) => c.json({ ok: true, ts: Date.now() }));
 
 // ---------------------------------------------------------------- OpenAI 兼容
-
-// 下游查余额：cc-switch「用量查询 → 通用模板」打的就是这个路径，
-// 两种前缀与尾斜杠都接受，省得用户为了一个斜杠排查半天
-app.get('/user/balance', (c) => handleUserBalance(c.req.raw, c.env));
-app.get('/user/balance/', (c) => handleUserBalance(c.req.raw, c.env));
-app.get('/v1/user/balance', (c) => handleUserBalance(c.req.raw, c.env));
-app.get('/v1/user/balance/', (c) => handleUserBalance(c.req.raw, c.env));
 
 app.get('/v1/models', (c) => handleModels(c.req.raw, c.env));
 

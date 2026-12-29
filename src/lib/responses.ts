@@ -15,7 +15,7 @@
  * 网关能翻译，聚合才有价值，否则接在后面的 chat-only 上游全部变成
  * 「该模型不支持 Responses」。
  *
- * 计费仍走 Chat Completions 那条结算通路：两种 usage 结构都归一到 TokenUsage，
+ * 用量统计仍归一到 Chat Completions 那条通路：两种 usage 结构都归一到 TokenUsage，
  * 下游看到的依旧是标准 Responses usage（input_tokens / output_tokens / 两个 details）。
  */
 
