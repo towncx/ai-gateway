@@ -67,4 +67,4 @@ npx wrangler deploy --dry-run           # 生产打包冒烟
 
 `docs/ARCHITECTURE.md` 是整体设计参考，已与当前代码同步；改代码时若涉及架构、协议、部署契约或数据约定，记得同步更新 `docs/` 与本文档对应章节。
 
-最近提交：`6f35502 refactor: 移除 Responses/Anthropic 协议翻译，仅保留 OpenAI chat 透传`（已推送 `origin/main`）。
+最近提交：`f7ff6bc docs: 同步架构文档与当前代码实现`（已推送 `origin/main`）。
