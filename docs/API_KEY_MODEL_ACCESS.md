@@ -33,7 +33,7 @@
 
 ## Cloudflare 部署 / 升级
 
-本次交付为本地源码，尚未上传 GitHub，也未部署到 Cloudflare。
+本次交付源码已推送到 GitHub 仓库（`origin/main`）；Cloudflare 侧部署或升级按下方章节执行，部署命令统一为 `npm run deploy`。
 
 ### 已有站点升级
 

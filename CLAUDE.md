@@ -67,11 +67,6 @@ npx wrangler deploy --dry-run           # 生产打包冒烟
 
 ## 文档可信度
 
-`docs/ARCHITECTURE.md` 是整体设计参考，但部分章节滞后于当前代码，以代码为准：
+`docs/ARCHITECTURE.md` 是整体设计参考，已与当前代码同步；改代码时若涉及架构、协议、部署契约或数据约定，记得同步更新 `docs/` 与本文档对应章节。
 
-- §3 把协议翻译写作 `src/routes/responses.ts` / `anthropic.ts`，实际在 `src/lib/responses.ts` / `src/lib/anthropic.ts`；
-- §16 仍写「只实现 OpenAI 兼容协议，Anthropic `/v1/messages` 一律 404」，实际已支持 Responses、Anthropic 与双向降级；
-- §11 称 `wrangler.jsonc` 没有 D1 段，实际有不含 `database_id` 的 `d1_databases` 段；
-- `src/types.ts` 注释提到 `wrangler.jsonc` 声明了 `secrets.required`，实际有意未声明。
-
-最近提交：`15cdc9d refactor: 移除额度预扣与上游余额查询`；此后工作区还有移除额度/计费/RPM 与 429 同址去重的未提交改动。
+最近提交：`09d6af3 refactor: 移除额度、计费与 RPM 限制，同步文档与测试`（已推送 `origin/main`）。

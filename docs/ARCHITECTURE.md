@@ -533,7 +533,7 @@ wrangler d1 migrations apply DB --remote             # 升级表结构
 
 ## 16. 设计取舍与已知限制
 
-- **通用透传**：只实现 OpenAI 兼容协议；Anthropic 的 `/v1/messages` 等一律 404
+- **协议覆盖**：上游只要求 OpenAI 兼容；网关对外同时提供 OpenAI Chat / Responses / Anthropic Messages 三个协议入口，内部统一翻译为上游 chat 格式。`channels.capabilities` 只影响候选排序、不做硬筛；上游回「请改用 /v1/xxx」时由 `protocolMismatch` 识别并换渠道重试，不当普通 4xx 直接返回。
 - **Responses 的服务端对话很弱**：`store` / `previous_response_id` 只覆盖当前 isolate 内存里
   最近 32 条响应，实例换了就失效（返回 `previous_response_not_found`）。真正的服务端对话
   需要 KV / D1 持久化，与本项目「零额外依赖」的取舍冲突；客户端带完整上下文即可无限多轮
