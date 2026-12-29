@@ -63,7 +63,14 @@ bun test ./tests --timeout 60000
 bun x wrangler deploy --dry-run --outdir .wrangler/model-access-build
 ```
 
-本次验证结果：108 项单元测试通过、0 失败；TypeScript 检查和 Wrangler 生产打包通过。测试使用本地 workerd / D1，覆盖旧 Key 迁移、管理 API 创建与编辑、模型列表过滤、四类代理端点、流式请求和越权请求不转发上游。上游响应为模拟数据，未连接真实模型供应商；管理界面内联脚本语法检查通过，未做浏览器端人工交互测试。
+当前验证结果（最新代码）：`npm run typecheck` 与 `npx wrangler deploy --dry-run` 通过；
+`bun test ./tests --timeout 60000` 为 51 通过 / 1 失败，唯一失败项是 Windows 本地 `workerd`
+启动失败（`ERR_RUNTIME_FAILURE`）导致的 Miniflare 集成测试，其余单元测试全部通过。
+测试使用本地 D1 与假上游，覆盖旧 Key 兼容、管理 API 创建与编辑、模型列表过滤、
+代理端点鉴权、流式请求和越权请求不转发上游；上游响应为模拟数据，未连接真实模型供应商。
+
+> 该文档最初交付时的验证结果曾为「108 项单元测试通过、0 失败」，之后随功能精简与测试重构
+> 变动为上述口径，仅作历史记录。
 
 ## 数据结构
 

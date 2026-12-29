@@ -12,8 +12,8 @@
 - [7. 渠道调度与故障转移](#7-渠道调度与故障转移)
 - [8. 用量统计](#8-用量统计)
 - [9. 数据模型](#9-数据模型)
-- [10. 配置与密钥自举](#10-配置与密钥自举)
-- [11. 构建契约（dev / build / deploy）](#11-构建契约dev--build--deploy)
+- [10. 配置与密钥](#10-配置与密钥)
+- [11. 构建与部署契约（dev / build / deploy）](#11-构建与部署契约dev--build--deploy)
 - [12. 管理界面](#12-管理界面)
 - [13. 容量、成本与性能](#13-容量成本与性能)
 - [14. 测试体系](#14-测试体系)
@@ -69,13 +69,15 @@ src/
   types.ts          Env 绑定与行类型（UserRow / ApiKeyRow / ChannelRow / ModelRow / UsageEntry）
   modules.d.ts      *.html 模块与 __TEST_ENDPOINTS__ 的类型声明
   home/index.html   公开首页（品牌名、示例用 __ORIGIN__ / __SITE_NAME__ 占位符，请求时替换）
-  admin/index.html  管理界面（单页 + 内联脚本，约 3000 行，全部内联，零外部依赖）
+  admin/index.html  管理界面（单页 + 内联脚本，约 3400 行，全部内联，零外部依赖）
   lib/
     bootstrap.ts    密钥状态检查（checkSecrets）：缺哪个 Secret、主密钥是否与库中数据匹配
+    setup.ts        缺配置时的纯静态说明页（不读库、不依赖配置）
     crypto.ts       randomToken / sha256Hex / timingSafeEqual / AES-256-GCM encrypt·decrypt
-    db.ts           all / first / run / batch / paginate / recordUsage / getSetting / setSetting
+    db.ts           all / first / run / batch / paginate / recordUsage / getSetting / setSetting / getModel
     auth.ts         下游 Key 解析与校验（无额度与限流）
     adminAuth.ts    管理会话签发与校验、登录失败计数与回收
+    modelAccess.ts  api_keys.allowed_models 的解析、校验与判定
     protocols.ts    渠道能力标记（chat / responses / anthropic；仅作后台展示，网关不再据此翻译或排序协议）
     upstream.ts     渠道选择（priority 降序分组 + 加权随机）、URL 拼接、请求构造、SSE 转发与空闲看门狗、用量解析、渠道探测
     billing.ts      usage 提取、字符估算、缓存命中识别（仅日志）
@@ -87,8 +89,10 @@ src/
     openai.ts       /v1/models、/v1/* 代理、请求日志（仅 OpenAI chat 协议）
     admin.ts        /admin/api/*（认证、总览、渠道、模型、用户、密钥、用量、设置、数据维护）
     test.ts         /admin/api/__test__/*（仅开发构建）
-migrations/         0001…0014，只增不改
+migrations/         0001…0014（编号不连续，缺 0006–0008；按文件名升序执行），只增不改
 scripts/            部署：deploy.mjs（npm run deploy）、lib/cf.mjs（wrangler 封装 / D1 查找创建 / 生成部署配置）
+tests/              bun:test 单元测试 + Miniflare 集成测试（workerHarness.ts 起本地 Worker）
+docs/               ARCHITECTURE.md、API_KEY_MODEL_ACCESS.md
 wrangler.jsonc      Worker 配置（不含 D1 库 ID）
 dev-scripts/        本地开发与测试脚本（已 gitignore，不进仓库；见第 14 节）
 ```
@@ -107,7 +111,8 @@ client ──▶ index.ts (折叠 /v1 前缀)
                                        → 状态 / 过期 / 用户状态
               2. 白名单                 仅 chat/completions、completions、embeddings、moderations
               3. 解析 body              必须 application/json、必须有 model
-              4. 模型启用校验           models.enabled = 1，否则 404 model_not_found
+              4. 模型授权与启用校验     allowed_models 越权 → 403 model_not_allowed；
+                                       models.enabled = 1，否则 404 model_not_found
         ──▶ lib/upstream.proxyRequest
               5. selectChannels()      有映射的渠道 ∪ allow_all_models 渠道；priority 分组 + 加权随机
               6. buildUpstreamUrl()    base_url 无路径补 /v1；有路径原样拼接
@@ -158,9 +163,11 @@ responses / anthropic）仅作**后台展示**，不影响转发或排序 ——
 | GET/POST/PUT/DELETE | `/admin/api/keys[/:id]` | 会话 | 下游密钥（明文只在创建时返回一次） |
 | POST | `/admin/api/keys/:id/status` | 会话 | 启停 |
 | GET | `/admin/api/usage/logs` | 会话 | 用量明细（`count=0` 关闭总数统计） |
+| GET | `/admin/api/setup-status` | — | 只输出缺哪些 Secret 的名字，不返回密钥值；供公开首页显示引导 |
 | GET | `/admin/api/settings` | 会话 | 站点名称、管理令牌、轮换时间、渠道 / 模型数、是否带测试端点 |
 | PUT | `/admin/api/settings` | 会话 | 修改站点名称 |
 | POST | `/admin/api/settings/rotate-token` | 会话 | 自检主密钥 + 现场生成候选令牌（只返回一次，不落库） |
+| POST | `/admin/api/settings/reencrypt` | 会话 | 提交旧 `ENCRYPTION_KEY`，就地重加密全部渠道密钥（mismatch 恢复） |
 | POST | `/admin/api/maintenance/{merge,reindex}` | 会话 | 合并历史明细 / 重排编号（详见 9.3） |
 | GET | `/admin/api/maintenance/backups[/download]` | 会话 | 列出 / 下载备份表 |
 | GET | `/v1/models` | Key | 模型清单 |
@@ -196,22 +203,36 @@ responses / anthropic）仅作**后台展示**，不影响转发或排序 ——
 2. 按 `priority` 降序分组，组内按 `weight` 加权随机（不放回抽样）
 3. 依次尝试，直到成功或候选耗尽
 
+`channels.capabilities`（chat / responses / anthropic）**不参与**候选筛选或排序，
+仅作后台展示字段 —— 网关只对外提供 OpenAI chat，所有渠道一律按 chat 透传。
+
 ### 7.2 错误分类（决定是否换渠道）
 
 | 上游表现 | 归类 | 处理 |
 |---|---|---|
-| 401 / 403 / 402，或响应体命中「密钥无效 / 欠费 / 余额不足 / 已停用」 | 渠道故障 | 冷却 6 小时，换下一个 |
+| 401 / 402 / 403，或响应体命中「密钥无效 / 欠费 / 余额不足 / 已停用」 | 渠道故障 | 冷却 6 小时，换下一个 |
 | 429 或限流文案 | 渠道故障 | 冷却 2 分钟；文案含「每天 / 每日 / RPD」时冷却 6 小时 |
-| 404 / 408 / 5xx / 网络错误 | 渠道故障 | 换下一个，冷却交给指数退避 |
+| 404（模型不存在） | 渠道故障但**不冷却、不计熔断** | 只记 `last_error`，换下一个渠道 |
+| 408 / 5xx、连接失败、等待响应头超时、流空闲超时 | 渠道故障 | 首次即短冷却 30 秒，换下一个 |
 | 其他 4xx（参数错、上下文超长等） | 调用方问题 | 原样回传，不再重试 |
 
-> 401/403/欠费被视为**渠道**故障而不是调用方错误，因为出问题的是渠道自己的密钥/余额。
+> 401/402/403/欠费被视为**渠道**故障而不是调用方错误，因为出问题的是渠道自己的密钥/余额。
 > 原样回传会误导下游以为自己的 Key 错了，并让后续请求继续打在这个死渠道上。
+>
+> 仅匹配明确指向渠道账号 / 密钥 / 限流的组合文案，**不收裸 `quota` / `authentication` /
+> `unauthor`** —— 普通 400 参数错误里经常出现它们，命中就会把正常渠道路由误冷却。
+>
+> 404 不冷却：单个模型的映射错了或上游下线了该模型，渠道本身没坏；照常累计 `fail_count`
+> 会让连续三个模型的 404 把整条渠道熔断，连带该渠道上正常的模型一起不可用。
+>
+> 同一 `base_url` 遇到 429 后，本轮后续同地址渠道直接跳过（共享上游配额，再打只是继续撞墙）。
 
 ### 7.3 熔断
 
 连续失败 3 次 → 熔断，冷却 60 秒起、逐次翻倍、上限 10 分钟；任意一次成功即清零。
 渠道页可「解除熔断」（`POST /channels/:id/reset`）。
+确定性故障（鉴权失效、欠费、限流、瞬时故障）不在此列：它们在 7.2 里已带 `cooldownMs`，
+首次出现就冷却，不等连续失败 3 次。
 
 ### 7.4 超时语义
 
@@ -238,7 +259,8 @@ HTTP 触发的 Worker 本身没有墙钟上限，因此长回答不会被截断�
 
 1. 上游返回的 `usage`（非流式在响应体里，流式在最后一个 `data:` 块里）
 2. 都没有时按字符估算：CJK 近似 1 token/字，其余 4 字符 1 token；
-   超过 25 万字符改为前 6.4 万字符抽样外推（控制 CPU）
+   超过 26.2 万字符（`SAMPLE_CHARS × 4`，其中 `SAMPLE_CHARS = 65536`）改为取开头
+   6.4 万字符的比例按总长度外推（控制 CPU）
 3. 估算结果在 `usage_logs.estimated = 1` 标记，界面显示「估算」
 
 ### 8.2 网关本地闸门
@@ -262,7 +284,7 @@ HTTP 触发的 Worker 本身没有墙钟上限，因此长回答不会被截断�
 | `settings` | `key`, `value` | 键值配置：`site_name`、`__key_check`（主密钥校验值）、`admin_token_rotated_at` |
 | `users` | `name`, `status`, `email`, `note` | 下游用户（历史额度 / RPM 列已不再读写） |
 | `api_keys` | `key_hash`(UNIQUE), `user_id`, `allowed_models`, `status`, `expires_at`, `last_used_at` | 下游密钥 |
-| `channels` | `base_url`, `api_key_enc`, `priority`, `weight`, `allow_all_models`, `cooldown_until`, `fail_count`, `timeout_ms`, `extra_headers`, `inject_usage` | 上游渠道 |
+| `channels` | `base_url`, `api_key_enc`, `priority`, `weight`, `allow_all_models`, `cooldown_until`, `fail_count`, `timeout_ms`, `extra_headers`, `inject_usage`, `capabilities`, `allow_insecure_http` | 上游渠道（`capabilities` 仅后台展示） |
 | `channel_models` | `channel_id`, `model`, `upstream_model` | 下游模型名 → 上游模型名 |
 | `models` | `id`, `enabled`, `display_name`, `description` | 对外模型 |
 | `usage_logs` | `ts`, `request_id`, `user_id`, `key_id`, `channel_id`, `model`, `*_tokens`, `cached_tokens`, `estimated`, `status_code`, `error`, `ip`, `ua`, `meta` | 请求明细与汇总行（历史 `cost_usd` 列恒为 0） |
@@ -376,7 +398,10 @@ UPDATE api_keys SET last_used_at = ?    按需 1 行（距上次不足 60 秒不
 - 状态列是开关，走 `POST /<资源>/:id/status`，不经过整对象 PUT（渠道 PUT 会重写映射）
 - 主题：浅色 / 深色 / 跟随系统，`localStorage['ag-theme']`，`<head>` 里的引导脚本在首帧前应用
 - 时间一律按北京时间显示；窄屏侧栏收成抽屉（`100dvh`，保证底部「退出登录」可点）
-- 内联脚本不在 TS 检查范围内，改完界面后本地跑 `npm run check:inline`
+- 渠道表单里的「上游协议」对应 `capabilities` 字段，只作能力与备注标记，不影响转发或排序
+- 「测试 Chat」的 API Key 留空时，服务端代选「API 密钥」列表第一条可用 Key 走完整转发链路，
+  不回传明文，只回传实际使用 Key 的掩码；也可粘贴明文测指定 Key
+- 内联脚本不在 TS 检查范围内，改完界面后本地跑 `npm run check:inline`（需 `dev-scripts/`）
 
 ## 13. 容量、成本与性能
 
@@ -389,10 +414,32 @@ UPDATE api_keys SET last_used_at = ?    按需 1 行（距上次不足 60 秒不
 - 优化点：候选渠道在 SQL 侧过滤、`last_used_at` 节流、
   明细列表用 `count=0` 关闭精确总数、字符估算用 `charCodeAt` 扫描、超大文本抽样外推
 
-## 14. 测试体系（本地专用）
+## 14. 测试体系
 
-测试脚本放在 `dev-scripts/`，**已 gitignore、不进仓库**：仓库只保留运行必需的东西。
-新环境要跑测试时，从原开发目录把 `dev-scripts/` 拷回来即可。
+仓库内 `tests/` 是随代码提交、可直接运行的 `bun:test` 套件；`dev-scripts/` 是旧版本地 E2E
+脚本，**已 gitignore、不进仓库**（`package.json` 的 `dev` / `test` / `check:inline` / `seed:dev`
+仍指向它，需要在新环境从原开发目录拷回）。
+
+### 14.1 仓库内测试（`tests/`）
+
+```bash
+npm run typecheck                       # tsc --noEmit（含 scripts/**/*.mjs）
+bun test ./tests --timeout 60000        # bun:test 单元 + Miniflare 集成测试
+npx wrangler deploy --dry-run           # 生产打包冒烟
+```
+
+| 文件 | 作用 |
+|---|---|
+| `auth.test.ts` | 测试 Chat 默认 Key 的鉴权口径（启用 / 过期 / 用户状态），忽略历史额度与 RPM 字段 |
+| `modelAccess.test.ts` | `allowed_models` 的解析、去重、长度上限与损坏数据 fail-closed |
+| `protocols.test.ts` | `capabilities` 归一化、能力集合与端点错误文案识别 |
+| `upstream.test.ts` | 上游错误分类、502 失败原因汇总、404 不熔断、同源 429 跳过 |
+| `modelAccess.integration.test.ts` + `workerHarness.ts` | 起本地 Worker + D1 + 假上游，验证迁移、管理 API、模型列表过滤与代理链路 |
+
+集成测试用 Miniflare 本地 D1 + 假上游，无需 Cloudflare 账号或外网；在 Windows 上若
+`workerd` 二进制启动失败（`ERR_RUNTIME_FAILURE`），仅该集成用例受影响，单元测试仍可全部通过。
+
+### 14.2 本地 E2E 脚本（`dev-scripts/`，不进仓库）
 
 ```bash
 npm run dev               # 终端 A
@@ -413,8 +460,6 @@ npm run check:inline      # 只检查两个 HTML 的内联脚本
 | `smoke-remote.mjs` | 对线上实例做冒烟（可达性、登录、正式构建的安全策略） |
 | `seed-dev.mjs` | 往本地 D1 灌演示数据 |
 | `local-relay.mjs` / `fake-upstream.mjs` | 本地中转与测试用假上游 |
-
-TypeScript 检查直接用 `npm run typecheck`。`tsconfig.json` 的 `include` 里包含 `scripts/**/*.mjs`。
 
 E2E 共用同一个本地 D1；`e2e.mjs` 会轮换一次管理令牌并继续使用新令牌，所以单独重跑其余套件前
 需要重置本地库（删 `.wrangler/state` 后重新迁移）。

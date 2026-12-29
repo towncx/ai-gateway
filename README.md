@@ -1,6 +1,6 @@
 # AI Gateway
 
-跑在 Cloudflare Workers 上的 AI 聚合网关：把多个 OpenAI 兼容上游聚合成一个入口，对外提供标准 OpenAI 协议，自带多用户密钥和可视化管理后台。
+跑在 Cloudflare Workers 上的 AI 聚合网关：把多个 OpenAI 兼容上游聚合成一个入口，对外只提供标准 OpenAI chat 协议，自带多用户密钥和可视化管理后台。
 
 ## API Key 模型限制（本地修改版）
 
@@ -56,6 +56,7 @@
 - **用量统计**：优先用上游 `usage`，流式自动注入 `include_usage`；缺失时按字符估算并标记，仅写入请求日志
 - **多用户**：用户 → 密钥两级，各自独立的有效期与模型授权；网关不计费、不设额度或 RPM 限制
 - **密钥加密**：渠道 API Key 以 AES-256-GCM 加密后入库，后台不回显明文
+- **测试 Chat**：后台可直接验证模型与 API Key 能否正常对话；Key 留空时默认使用第一条可用密钥
 - **零额外依赖**：只用一个 D1，不使用 KV / R2 / Durable Objects
 
 ---
@@ -164,7 +165,8 @@ D1 库由 `npm run deploy` 自动查找/创建，库 ID 缓存在 `.wrangler/d1.
 src/             Worker 源码（入口、路由、lib、两个内联 HTML 页面）
 migrations/      D1 表结构迁移（只增不改）
 scripts/         部署脚本（npm run deploy 的入口）
-docs/            架构文档
+tests/           bun:test 单元测试与 Miniflare 集成测试
+docs/            架构文档与 API Key 模型授权说明
 wrangler.jsonc   Worker 配置（不含 D1 库 ID）
 ```
 

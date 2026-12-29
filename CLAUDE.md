@@ -25,7 +25,7 @@ src/
     bootstrap.ts     checkSecrets 状态机（ok / missing / mismatch / no-db）、DEFAULT_SITE_NAME
     crypto.ts        randomToken / sha256Hex / timingSafeEqual / AES-256-GCM
     db.ts            all / first / run / batch / paginate / recordUsage / getSetting
-    protocols.ts     渠道能力（chat / responses / anthropic，仅后台展示字段）与 protocolMismatch 诊断识别
+    protocols.ts     渠道能力（chat / responses / anthropic，仅后台展示字段）与 protocolMismatch 端点错误识别（仅测试覆盖，无路由调用）
     upstream.ts      渠道选择、URL/请求头构造、SSE 转发与空闲看门狗、usage 解析
     billing.ts       usage 提取、字符估算、缓存命中（仅日志）
     modelAccess.ts   API Key 的 allowed_models 判定
