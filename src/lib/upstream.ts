@@ -7,8 +7,10 @@
  *
  * 调度规则：
  *   * 候选 = 有该模型映射的渠道 ∪ 开启 allow_all_models 的渠道
- *   * 按 priority 降序分组，组内按 weight 加权随机
+ *   * 按 priority 降序分组；组内按 base_url 聚成地址池，用平滑加权轮询（SWRR）
+ *     轮转地址与渠道，并对 429 / 超时 / 5xx 做进程内软降权
  *   * 命中 4xx 客户端错误直接回传；网络错误与 429/5xx/404 换下一个渠道重试
+ *   * 429（瞬时资源池限流）不首次冷却、不计熔断，只软降权；按天配额耗尽才长冷却
  *   * 网络超时与 5xx 首次失败即短冷却 30s；连续失败 3 次进入指数退避熔断，
  *     避免持续打挂掉的渠道
  *
@@ -90,59 +92,109 @@ function baseUrlKey(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '').toLowerCase();
 }
 
+// ---------------------------------------------------------------- 健康反馈（进程内）
+
+interface ChannelHealth {
+  /** 有效权重系数：0.15 ~ 1，429 / 超时 / 5xx 时下降，成功后逐步回升 */
+  factor: number;
+  /** 最近一次软失败时间，用于随时间自然恢复 */
+  lastFailAt: number;
+  /** 平滑加权轮询（SWRR）的当前权重 */
+  current: number;
+}
+
+const HEALTH_MIN = 0.15;
+/** 软失败后静默这么久才开始随时间恢复 */
+const HEALTH_DECAY_MS = 30_000;
+/** 随时间恢复到 1 所需的时间（再过 60 秒完全恢复） */
+const HEALTH_RECOVER_MS = 60_000;
+
+const health = new Map<number, ChannelHealth>();
+/** 按 base_url 分组的 SWRR 当前权重：同地址渠道共享一份上游配额，先轮地址再轮渠道 */
+const urlCurrent = new Map<string, number>();
+
+function healthOf(id: number): ChannelHealth {
+  let h = health.get(id);
+  if (!h) {
+    h = { factor: 1, lastFailAt: 0, current: 0 };
+    health.set(id, h);
+  }
+  return h;
+}
+
+/** 有效权重系数：超过静默期后随时间线性恢复，避免一次 429 永久压低渠道 */
+function healthFactor(id: number, now: number): number {
+  const h = health.get(id);
+  if (!h || h.lastFailAt === 0) return 1;
+  const elapsed = now - h.lastFailAt;
+  if (elapsed <= HEALTH_DECAY_MS) return h.factor;
+  return Math.min(1, h.factor + (elapsed - HEALTH_DECAY_MS) / HEALTH_RECOVER_MS);
+}
+
+/**
+ * 记录一次请求结果，只改 Worker 进程内状态，不写 D1。
+ *
+ * 429 是「这一刻打得太猛」，不是「渠道坏了」：只降权、不冷却、不计熔断。
+ * 多次 429 会让渠道权重逐步降到 15%，健康渠道自动承接流量；请求恢复后回升。
+ */
+export function noteChannelHealth(
+  channelId: number,
+  outcome: 'success' | 'rate_limit' | 'upstream',
+  now = Date.now(),
+): void {
+  const h = healthOf(channelId);
+  if (outcome === 'success') {
+    h.factor = Math.min(1, h.factor + 0.2);
+    h.lastFailAt = 0;
+  } else {
+    h.factor = Math.max(HEALTH_MIN, h.factor * (outcome === 'rate_limit' ? 0.35 : 0.6));
+    h.lastFailAt = now;
+  }
+  // 渠道被删除后状态可能残留，超过上限时顺手清理长期未活动的条目
+  if (health.size > 500) {
+    for (const [id, entry] of health) {
+      if (id !== channelId && now - entry.lastFailAt > 10 * 60_000) health.delete(id);
+    }
+  }
+}
+
+function effectiveWeight(c: ChannelCandidate, now: number): number {
+  return Math.max(1, c.channel.weight) * healthFactor(c.channel.id, now);
+}
+
 // ---------------------------------------------------------------- 渠道选择
 
 /**
- * 选渠道：从启用、未冷却、能服务该模型的渠道里，按 priority 分组后做加权随机排序。
+ * 选渠道：从启用、未冷却、能服务该模型的渠道里，按 priority 分组后做平滑加权轮转。
  *
- * 能力声明（channels.capabilities）不再参与筛选或排序 —— 本网关只对外提供
- * OpenAI chat，一切请求都原样转发到上游 chat 端点（Responses / Anthropic 协议
- * 翻译已移除），capabilities 仅保留为后台展示字段。
+ * 能力声明（channels.capabilities）不参与筛选或排序 —— 本网关只对外提供
+ * OpenAI chat，一切请求都原样转发到上游 chat 端点，capabilities 仅作后台展示字段。
  */
 export async function selectChannels(
   env: Env,
   model: string,
 ): Promise<ChannelCandidate[]> {
   const now = Date.now();
-  // 候选渠道在 SQL 里就筛掉：渠道多时（几十个上游）只有真正支持该模型的那几个会被读出来，
-  // 而不是把整张 channels 表（含加密后的密钥串）全量取回 Worker 再过滤。
-  const channels = await all<ChannelRow>(
+  // 一次 JOIN 同时拿到渠道与映射模型名：候选在 SQL 里就筛掉，避免两次 D1 往返和
+  // 把整张 channels 表（含加密后的密钥串）读进 Worker。
+  const rows = await all<ChannelRow & { upstream_model: string | null }>(
     env.DB.prepare(
-      `SELECT * FROM channels
-        WHERE status = 'enabled'
-          AND (cooldown_until = 0 OR cooldown_until <= ?)
-          AND (allow_all_models = 1
-               OR EXISTS (SELECT 1 FROM channel_models m
-                           WHERE m.channel_id = channels.id AND m.model = ?))
-        ORDER BY priority DESC, id ASC`,
-    ).bind(now, model),
+      `SELECT c.*, m.upstream_model
+        FROM channels c
+        LEFT JOIN channel_models m ON m.channel_id = c.id AND m.model = ?
+        WHERE c.status = 'enabled'
+          AND (c.cooldown_until = 0 OR c.cooldown_until <= ?)
+          AND (c.allow_all_models = 1 OR m.channel_id IS NOT NULL)
+        ORDER BY c.priority DESC, c.id ASC`,
+    ).bind(model, now),
   );
-  if (channels.length === 0) return [];
+  if (rows.length === 0) return [];
 
-  /*
-   * 注意：不再做能力优先排序 —— 本网关只转发 OpenAI chat，capabilities 不参与
-   * 候选筛选或排序，渠道直接按 SQL 的 priority DESC, id ASC 顺序进入下面的分组。
-   * 分组排序会按 priority 再重排一次（同 priority 组内做加权随机），因此这里的
-   * 顺序只影响组内稳定性，不影响可用性判断。
-   */
-  const mappings = await all<{ channel_id: number; upstream_model: string }>(
-    env.DB.prepare('SELECT channel_id, upstream_model FROM channel_models WHERE model = ?').bind(
-      model,
-    ),
-  );
-  const mapping = new Map<number, string>();
-  for (const m of mappings) mapping.set(m.channel_id, m.upstream_model);
-
-  const candidates: ChannelCandidate[] = [];
-  for (const channel of channels) {
-    const mapped = mapping.get(channel.id);
-    if (mapped) {
-      candidates.push({ channel, upstreamModel: mapped });
-    } else if (channel.allow_all_models === 1) {
-      // 未登记的模型名原样透传，便于临时接入新模型
-      candidates.push({ channel, upstreamModel: model });
-    }
-  }
+  const candidates: ChannelCandidate[] = rows.map((row) => ({
+    channel: row,
+    // 未登记的模型名原样透传，便于临时接入新模型
+    upstreamModel: row.upstream_model || model,
+  }));
 
   const byPriority = new Map<number, ChannelCandidate[]>();
   for (const c of candidates) {
@@ -153,30 +205,76 @@ export async function selectChannels(
 
   const ordered: ChannelCandidate[] = [];
   for (const priority of [...byPriority.keys()].sort((a, b) => b - a)) {
-    ordered.push(...weightedShuffle(byPriority.get(priority) as ChannelCandidate[]));
+    ordered.push(...smoothOrder(byPriority.get(priority) as ChannelCandidate[], now));
   }
   return ordered;
 }
 
-/** 加权随机排序（不放回抽样），weight 越大越靠前 */
-function weightedShuffle(items: ChannelCandidate[]): ChannelCandidate[] {
-  const pool = items.map((c) => ({ c, w: Math.max(1, c.channel.weight) }));
-  const out: ChannelCandidate[] = [];
-  while (pool.length > 0) {
-    const total = pool.reduce((sum, p) => sum + p.w, 0);
-    let pick = Math.random() * total;
-    let index = pool.length - 1;
-    for (let i = 0; i < pool.length; i++) {
-      pick -= (pool[i] as { w: number }).w;
-      if (pick <= 0) {
-        index = i;
-        break;
-      }
-    }
-    out.push((pool[index] as { c: ChannelCandidate }).c);
-    pool.splice(index, 1);
+/**
+ * 组内平滑加权排序。
+ *
+ * 同 base_url 的多个渠道共享同一份上游配额（TPM/RPM），把它们聚成一个地址池，
+ * 先按有效权重之和在地址池间做 SWRR，再在池内做 SWRR；最终顺序是「各地址首选渠道
+ * 交错在前，同地址冗余 Key 在后」。这样既能按权重均匀分摊流量、避免纯随机扎堆，
+ * failover 时也会优先换到不同上游地址，而不是反复撞同一个资源池。
+ */
+function smoothOrder(items: ChannelCandidate[], now: number): ChannelCandidate[] {
+  if (items.length <= 1) return items;
+
+  const urlGroups = new Map<string, ChannelCandidate[]>();
+  for (const c of items) {
+    const key = baseUrlKey(c.channel.base_url);
+    const list = urlGroups.get(key);
+    if (list) list.push(c);
+    else urlGroups.set(key, [c]);
   }
-  return out;
+  if (urlGroups.size === 1) return smoothChannelOrder(items, now);
+
+  type UrlGroup = { key: string; items: ChannelCandidate[]; weight: number; current: number };
+  const groups: UrlGroup[] = [];
+  for (const [key, list] of urlGroups) {
+    const weight = list.reduce((sum, c) => sum + effectiveWeight(c, now), 0);
+    groups.push({ key, items: list, weight, current: (urlCurrent.get(key) ?? 0) + weight });
+  }
+  const total = groups.reduce((sum, g) => sum + g.weight, 0);
+
+  let best = 0;
+  for (let i = 1; i < groups.length; i++) {
+    if ((groups[i] as UrlGroup).current > (groups[best] as UrlGroup).current) best = i;
+  }
+  (groups[best] as UrlGroup).current -= total;
+  for (const g of groups) urlCurrent.set(g.key, g.current);
+
+  const picked = groups[best] as UrlGroup;
+  const rest = groups.filter((_, i) => i !== best).sort((a, b) => b.current - a.current);
+  const orderedByGroup = [picked, ...rest].map((g) => smoothChannelOrder(g.items, now));
+  const heads = orderedByGroup.map((list) => list[0] as ChannelCandidate);
+  const tails = orderedByGroup.flatMap((list) => list.slice(1));
+  return [...heads, ...tails];
+}
+
+/** 同地址渠道内按 SWRR 选打头的一个，其余按有效权重排在后面作为 Key 冗余 */
+function smoothChannelOrder(items: ChannelCandidate[], now: number): ChannelCandidate[] {
+  if (items.length <= 1) return items;
+  let total = 0;
+  let best = 0;
+  let bestCurrent = -Infinity;
+  for (let i = 0; i < items.length; i++) {
+    const c = items[i] as ChannelCandidate;
+    const w = effectiveWeight(c, now);
+    total += w;
+    const current = healthOf(c.channel.id).current + w;
+    healthOf(c.channel.id).current = current;
+    if (current > bestCurrent) {
+      bestCurrent = current;
+      best = i;
+    }
+  }
+  healthOf((items[best] as ChannelCandidate).channel.id).current = bestCurrent - total;
+  const rest = items
+    .filter((_, i) => i !== best)
+    .sort((a, b) => effectiveWeight(b, now) - effectiveWeight(a, now));
+  return [items[best] as ChannelCandidate, ...rest];
 }
 
 // ---------------------------------------------------------------- URL 与请求构造
@@ -501,8 +599,11 @@ function cooldownFor(failCount: number): number {
 export const AUTH_COOLDOWN_MS = 6 * 3600_000;
 /** 按天配额耗尽：当天基本不会恢复，冷却同样要长，否则会反复撞墙 */
 export const DAILY_QUOTA_COOLDOWN_MS = 6 * 3600_000;
-/** 普通限流：冷却几分钟即可 */
-export const RATE_LIMIT_COOLDOWN_MS = 2 * 60_000;
+/**
+ * 普通 429 限流（瞬时资源池 TPM/RPM 耗尽）：首次不冷却、不计熔断，只做进程内软降权。
+ * 一次 429 就把渠道摘掉几分钟会把可用渠道迅速清零，是此前「瞎报 429 / 502」的根源。
+ */
+export const RATE_LIMIT_COOLDOWN_MS = 0;
 
 /**
  * 渠道级故障的特征文案（跨平台，含中文平台）。
@@ -577,10 +678,10 @@ export function classifyUpstreamError(status: number, body: string): UpstreamVer
 }
 
 /**
- * 记一次渠道失败。
+ * 记一次渠道硬故障（鉴权失效、欠费、按天配额耗尽、5xx / 超时）。
  *
- * `minCooldownMs` 用于「确定性的渠道故障」（鉴权失效、欠费、限流）：
- * 这类问题第一次出现就该把渠道临时摘掉，不能等连续失败 3 次。
+ * `minCooldownMs` 用于「第一次出现就该摘掉」的确定性故障；瞬时 429 不走这里。
+ * cooldown_until 取 MAX，避免一次短冷却把正在进行的长冷却提前解除。
  */
 async function markChannelFailure(
   env: Env,
@@ -595,7 +696,8 @@ async function markChannelFailure(
   // 必须用 SQL 自增：并发失败时各自写回「读到的值 + 1」会互相覆盖，计数到不了熔断阈值。
   // 退避档位仍按读到的次数估算，并发下最多偏一档
   await env.DB.prepare(
-    `UPDATE channels SET fail_count = fail_count + 1, cooldown_until = ?, last_error = ?, updated_at = ?
+    `UPDATE channels SET fail_count = fail_count + 1,
+      cooldown_until = MAX(cooldown_until, ?), last_error = ?, updated_at = ?
       WHERE id = ?`,
   )
     .bind(cooldown, error.slice(0, 500), Date.now(), channel.id)
@@ -604,18 +706,18 @@ async function markChannelFailure(
 }
 
 /**
- * 记录「上游不认这个模型」但不算渠道故障。
+ * 记录软失败：不算渠道故障，不动 fail_count / cooldown_until，只刷新 last_error。
  *
- * 404 model_not_found 通常是某一个模型的映射错了或上游下线了该模型，渠道本身没坏。
- * 若照常 fail_count + 1，连续三次不同模型的 404 就会把整个渠道冷却掉，
- * 连带该渠道上本来正常的模型一起不可用（表现为「部分模型能用、部分不能用」）。
- * 只刷新 last_error 供后台排查，不动 fail_count / cooldown_until。
+ * - model_missing（404）：某一个模型的映射错了或上游下线了该模型，渠道本身没坏；
+ * - rate_limit（429）：资源池瞬时限流，只做进程内降权，让健康渠道自动承接流量。
  */
-async function recordChannelModelMiss(
+async function recordChannelSoftFailure(
   env: Env,
   channel: ChannelRow,
   error: string,
+  outcome: 'model_missing' | 'rate_limit',
 ): Promise<void> {
+  if (outcome === 'rate_limit') noteChannelHealth(channel.id, 'rate_limit');
   await env.DB.prepare(
     `UPDATE channels SET last_error = ?, updated_at = ? WHERE id = ?`,
   )
@@ -625,6 +727,7 @@ async function recordChannelModelMiss(
 }
 
 async function markChannelSuccess(env: Env, channel: ChannelRow): Promise<void> {
+  noteChannelHealth(channel.id, 'success');
   if (channel.fail_count === 0 && channel.cooldown_until === 0) return;
   await env.DB.prepare(
     `UPDATE channels SET fail_count = 0, cooldown_until = 0, last_ok_at = ?, updated_at = ?
@@ -862,6 +965,7 @@ async function attemptChannel(
       ? `等待响应头超时（${channel.timeout_ms}ms）`
       : `网络错误: ${message}`;
     // 连接失败 / 响应头超时是确定性的瞬时故障，立刻短冷却，别让后续请求反复等满超时
+    noteChannelHealth(channel.id, 'upstream');
     await markChannelFailure(env, channel, reason, TRANSIENT_COOLDOWN_MS);
     throw new ChannelAttemptFailed(reason, 'upstream');
   }
@@ -913,10 +1017,12 @@ async function attemptChannel(
     }
 
     if (verdict.action === 'failover') {
-      // 模型不存在只记最近错误；其余渠道级故障（鉴权失效、欠费、限流、上游故障）冷却并换渠道
-      if (verdict.kind === 'model_missing') {
-        await recordChannelModelMiss(env, channel, message);
+      // 404 模型不存在与 429 瞬时限流都是软失败：不累计熔断、不冷却渠道，
+      // 只记最近错误（429 额外在进程内降权）；真正的渠道故障才冷却换渠道。
+      if (verdict.kind === 'model_missing' || verdict.kind === 'rate_limit') {
+        await recordChannelSoftFailure(env, channel, message, verdict.kind);
       } else {
+        if (verdict.kind === 'upstream') noteChannelHealth(channel.id, 'upstream');
         await markChannelFailure(env, channel, message, verdict.cooldownMs);
       }
       throw new ChannelAttemptFailed(message, verdict.kind);
@@ -934,6 +1040,7 @@ async function attemptChannel(
   if (opts.stream) {
     // 空闲看门狗沿用渠道的 timeout_ms：含义从「总时长」变成「多久没有数据」
     return streamResponse(upstream, channel.timeout_ms, target.endpoint, (reason) => {
+      noteChannelHealth(channel.id, 'upstream');
       void markChannelFailure(env, channel, reason, TRANSIENT_COOLDOWN_MS);
     });
   }

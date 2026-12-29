@@ -36,7 +36,7 @@ AI 中转站是一个**单 Worker + 单 D1** 的聚合网关：
 1. **配置最少** — 只有两个必需的 Secret（`ADMIN_TOKEN` / `ENCRYPTION_KEY`），没有写死的域名；
    D1 在部署时自动查找/创建，其余配置都存在数据库里
 2. **精确优先、估算兜底** — 能拿到上游 `usage` 就按它记录日志；拿不到才估算，并在数据里标记出来
-3. **失败要可区分** — 上游故障、调用方错误、客户端断开三类严格分开：只有前者换渠道、计熔断
+3. **失败要可区分** — 上游故障、调用方错误、客户端断开三类严格分开：只有前者换渠道，且只有硬故障计熔断（429 / 404 属软失败）
 4. **写入要省** — D1 是单写者，每个请求的写入量被压到「1~2 行」
 
 ## 2. 运行时与部署拓扑
@@ -79,7 +79,7 @@ src/
     adminAuth.ts    管理会话签发与校验、登录失败计数与回收
     modelAccess.ts  api_keys.allowed_models 的解析、校验与判定
     protocols.ts    渠道能力标记（chat / responses / anthropic；仅作后台展示，网关不再据此翻译或排序协议）
-    upstream.ts     渠道选择（priority 降序分组 + 加权随机）、URL 拼接、请求构造、SSE 转发与空闲看门狗、用量解析、渠道探测
+    upstream.ts     渠道选择（priority 分组 + 同地址池 SWRR + 健康降权）、URL 拼接、请求构造、SSE 转发与空闲看门狗、用量解析、渠道探测
     billing.ts      usage 提取、字符估算、缓存命中识别（仅日志）
     ratelimit.ts    管理登录失败窗口常量
     maintenance.ts  时间常量 DAY_MS
@@ -114,7 +114,7 @@ client ──▶ index.ts (折叠 /v1 前缀)
               4. 模型授权与启用校验     allowed_models 越权 → 403 model_not_allowed；
                                        models.enabled = 1，否则 404 model_not_found
         ──▶ lib/upstream.proxyRequest
-              5. selectChannels()      有映射的渠道 ∪ allow_all_models 渠道；priority 分组 + 加权随机
+              5. selectChannels()      一次 JOIN 取候选与映射模型名；priority 分组 + 同地址池 SWRR
               6. buildUpstreamUrl()    base_url 无路径补 /v1；有路径原样拼接
               7. fetch 上游            timeout_ms = 等响应头的上限；失败按分类换渠道
               8. 流式：边读边下发 + 空闲看门狗；顺带解析 usage 与估算字符数
@@ -198,10 +198,16 @@ responses / anthropic）仅作**后台展示**，不影响转发或排序 ——
 ### 7.1 候选与排序
 
 1. 候选 = `status='enabled'` 且未熔断（`cooldown_until <= now`）且
-   （有该模型映射 ∨ `allow_all_models = 1`）的渠道 —— **在 SQL 里完成过滤**，
-   渠道多时也只读回真正相关的几行（不把含密文的整张表读进 Worker）
-2. 按 `priority` 降序分组，组内按 `weight` 加权随机（不放回抽样）
-3. 依次尝试，直到成功或候选耗尽
+   （有该模型映射 ∨ `allow_all_models = 1`）的渠道 —— 用一次 `LEFT JOIN` 在 SQL 里
+   同时取渠道与 `upstream_model` 并完成过滤，只读回真正相关的几行
+2. 按 `priority` 降序分组（保留主备语义）；组内按 `base_url` 聚成地址池：
+   同地址的多个渠道共享同一份上游配额（TPM/RPM），把它们当作一个地址级流量份额，
+   先按有效权重之和在地址池间做平滑加权轮询（SWRR），再在池内做 SWRR
+3. 最终顺序为「各地址首选渠道交错在前，同地址冗余 Key 在后」：按权重均匀分摊、
+   避免纯随机扎堆，failover 时优先换到不同上游地址
+4. 有效权重 = `max(1, weight) × 健康因子`。健康因子在 Worker 进程内维护：
+   429 乘 0.35、超时/5xx 乘 0.6（下限 0.15），成功加 0.2 回升，且静默 30 秒后
+   随时间线性恢复到 1；不写 D1，冷启动自然重置
 
 `channels.capabilities`（chat / responses / anthropic）**不参与**候选筛选或排序，
 仅作后台展示字段 —— 网关只对外提供 OpenAI chat，所有渠道一律按 chat 透传。
@@ -211,8 +217,9 @@ responses / anthropic）仅作**后台展示**，不影响转发或排序 ——
 | 上游表现 | 归类 | 处理 |
 |---|---|---|
 | 401 / 402 / 403，或响应体命中「密钥无效 / 欠费 / 余额不足 / 已停用」 | 渠道故障 | 冷却 6 小时，换下一个 |
-| 429 或限流文案 | 渠道故障 | 冷却 2 分钟；文案含「每天 / 每日 / RPD」时冷却 6 小时 |
-| 404（模型不存在） | 渠道故障但**不冷却、不计熔断** | 只记 `last_error`，换下一个渠道 |
+| 429（瞬时资源池 TPM/RPM 限流）或限流文案 | **软失败** | **不冷却、不计熔断**；只记 `last_error` 并降权，换下一个 |
+| 429 且文案含「每天 / 每日 / RPD」 | 渠道故障 | 按天配额当天不会恢复，冷却 6 小时，换下一个 |
+| 404（模型不存在） | **软失败** | 不冷却、不计熔断；只记 `last_error`，换下一个 |
 | 408 / 5xx、连接失败、等待响应头超时、流空闲超时 | 渠道故障 | 首次即短冷却 30 秒，换下一个 |
 | 其他 4xx（参数错、上下文超长等） | 调用方问题 | 原样回传，不再重试 |
 
@@ -222,17 +229,20 @@ responses / anthropic）仅作**后台展示**，不影响转发或排序 ——
 > 仅匹配明确指向渠道账号 / 密钥 / 限流的组合文案，**不收裸 `quota` / `authentication` /
 > `unauthor`** —— 普通 400 参数错误里经常出现它们，命中就会把正常渠道路由误冷却。
 >
-> 404 不冷却：单个模型的映射错了或上游下线了该模型，渠道本身没坏；照常累计 `fail_count`
-> 会让连续三个模型的 404 把整条渠道熔断，连带该渠道上正常的模型一起不可用。
+> 429 与 404 都不冷却：前者是「这一刻打得太猛」（共享资源池 TPM 耗尽），后者是单个模型的
+> 映射错了或已下线，渠道本身都没坏。若照常写 `cooldown_until` / 累加 `fail_count`，
+> 一次 429 就会把渠道摘掉两分钟，连续几次后所有渠道被迅速清零，表现为网关「瞎报 429 / 502」。
+> 改为软降权后，健康渠道自动承接流量，恢复后受降权渠道也会逐步回到正常份额。
 >
 > 同一 `base_url` 遇到 429 后，本轮后续同地址渠道直接跳过（共享上游配额，再打只是继续撞墙）。
+> 写入冷却时用 `MAX(cooldown_until, ?)`，避免短冷却提前解除正在进行的长冷却。
 
 ### 7.3 熔断
 
 连续失败 3 次 → 熔断，冷却 60 秒起、逐次翻倍、上限 10 分钟；任意一次成功即清零。
 渠道页可「解除熔断」（`POST /channels/:id/reset`）。
-确定性故障（鉴权失效、欠费、限流、瞬时故障）不在此列：它们在 7.2 里已带 `cooldownMs`，
-首次出现就冷却，不等连续失败 3 次。
+确定性故障（鉴权失效、欠费、按天配额耗尽、瞬时故障）不在此列：它们在 7.2 里已带 `cooldownMs`，
+首次出现就冷却，不等连续失败 3 次；429 与 404 属于软失败，不累加 `fail_count`。
 
 ### 7.4 超时语义
 
@@ -266,8 +276,8 @@ HTTP 触发的 Worker 本身没有墙钟上限，因此长回答不会被截断�
 ### 8.2 网关本地闸门
 
 下游请求只过「Key 格式 / 存在 / 启用 / 过期 / 用户启用 / 模型授权 / 模型启用」；
-本地不会返回 `insufficient_quota` 或 `rate_limit_exceeded`。上游 429 仍按 7.2 视为渠道故障，
-换渠道并冷却，全部失败后以 502 汇总给出各渠道真实错误。
+本地不会返回 `insufficient_quota` 或 `rate_limit_exceeded`。上游 429 按 7.2 视为软失败，
+换渠道并软降权（不冷却、不计熔断），全部失败后以 502 汇总给出各渠道真实错误。
 
 缓存命中量取自 `prompt_cache_hit_tokens`（DeepSeek）、`prompt_tokens_details.cached_tokens`（OpenAI）、
 `cache_read_input_tokens`（Anthropic 风格），超过输入总量时截断。
@@ -433,7 +443,7 @@ npx wrangler deploy --dry-run           # 生产打包冒烟
 | `auth.test.ts` | 测试 Chat 默认 Key 的鉴权口径（启用 / 过期 / 用户状态），忽略历史额度与 RPM 字段 |
 | `modelAccess.test.ts` | `allowed_models` 的解析、去重、长度上限与损坏数据 fail-closed |
 | `protocols.test.ts` | `capabilities` 归一化、能力集合与端点错误文案识别 |
-| `upstream.test.ts` | 上游错误分类、502 失败原因汇总、404 不熔断、同源 429 跳过 |
+| `upstream.test.ts` | 上游错误分类、502 失败原因汇总、404 与 429 软失败不熔断、SWRR 负载均衡、同源 429 跳过 |
 | `modelAccess.integration.test.ts` + `workerHarness.ts` | 起本地 Worker + D1 + 假上游，验证迁移、管理 API、模型列表过滤与代理链路 |
 
 集成测试用 Miniflare 本地 D1 + 假上游，无需 Cloudflare 账号或外网；在 Windows 上若

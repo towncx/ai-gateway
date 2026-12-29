@@ -46,7 +46,8 @@ docs/                ARCHITECTURE.md、API_KEY_MODEL_ACCESS.md
 ## 修改代码时的关键规则
 
 - **协议范围：仅 OpenAI chat**：本网关对外只提供 OpenAI chat 协议，`/v1/chat/completions`（及 `/completions`、`/embeddings`、`/moderations`）一律原样透传到上游同名端点。`channels.capabilities` 空格分隔 `chat / responses / anthropic`、空串等价 `chat`，但能力**仅作后台展示字段**：不决定转发协议、不参与候选筛选或排序、不触发协议降级或双向翻译（Responses / Anthropic 已整体移除，`src/lib/responses.ts`、`src/lib/anthropic.ts` 不存在）。上游回「请改用 /v1/xxx」时按调用方 4xx 原样回传，不要误触发渠道冷却。
-- **错误分类决定容灾**：硬状态码 401/402/403、429 以及明确的欠费/限流文案属于**渠道**故障（冷却 + 换渠道）；其余 4xx 一律视作调用方问题原样回传，不能因宽泛关键词（裸 `quota`/`authentication`/`unauthor`）误冷却渠道。404 模型不存在只换渠道、仅记 `last_error`，不累加 `fail_count` 也不冷却；网络超时、流空闲超时与 408/5xx 首次即短冷却 30s，连续失败 3 次进入指数退避；`timeout_ms` 默认 30s，是「等响应头」与「流空闲」两个上限，不是总时长。
+- **错误分类决定容灾**：401/402/403、明确的欠费/账号停用文案与按天配额 429 属于**渠道硬故障**（冷却 + 换渠道）；其余 4xx 一律视作调用方问题原样回传，不能因宽泛关键词（裸 `quota`/`authentication`/`unauthor`）误冷却渠道。瞬时 429 与 404 模型不存在都是**软失败**：只记 `last_error`、不累加 `fail_count`、不写 `cooldown_until`，换下一个渠道；429 额外在进程内软降权（`noteChannelHealth`），绝不一次就熔断渠道。网络超时、流空闲超时与 408/5xx 首次即短冷却 30s，连续失败 3 次进入指数退避；写冷却用 `MAX(cooldown_until, ?)` 防止短冷却覆盖长冷却；`timeout_ms` 默认 30s，是「等响应头」与「流空闲」两个上限，不是总时长。
+- **负载均衡**：`selectChannels` 一次 JOIN 取候选，按 `priority` 降序分组（硬主备），组内按 `base_url` 聚成地址池（同地址共享上游配额），先按有效权重之和在地址池间做 SWRR，再在池内做 SWRR；最终顺序为「各地址首选渠道交错在前、同地址冗余 Key 在后」。有效权重 = `max(1, weight) × 进程内健康因子`，健康因子随 429/超时/5xx 下降、成功与时间回升，不写 D1。
 - **用量统计口径**：仅用于请求日志，不做金额换算或额度扣减。优先上游 `usage`，缺失才字符估算并标 `estimated=1`；`recordUsage` 只写 `usage_logs` 与按需更新 `last_used_at`，库中旧的 `cost_usd` / `quota_usd` / `used_usd` / `*_price` 列不再读写。失败请求也写日志，但连鉴权都没过的匿名请求不入库。
 - **API Key 模型授权**：`api_keys.allowed_models` 为 `NULL` 表示全部模型，JSON 数组表示白名单（`[]` 禁止全部）；不绕过模型停用、渠道可用性、到期时间等检查；越权返回 403 `model_not_allowed` 且不转发上游。
 - **D1 写入很贵**：单写者，每请求控制在 1~2 行写入；`last_used_at` 做 60 秒节流。缓存/会话只用内存，不引入 KV / R2 / DO。

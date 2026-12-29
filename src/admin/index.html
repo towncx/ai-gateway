@@ -1806,7 +1806,7 @@ viewHandlers.channels = async () => {
       el('h2', { text: '上游渠道' }),
       el('span', { class: 'count-badge', text: d.items.length + ' 个' })
     ]),
-    el('div', { class: 'card-note', text: '优先级越大越优先，同优先级按 weight 加权随机；连续失败 3 次自动熔断，请求切换到下一个渠道。' })
+    el('div', { class: 'card-note', text: '优先级越大越优先；同优先级按 weight 平滑轮转，同地址渠道聚成一组、failover 优先跨上游地址。429 与 404 只降权不熔断；连续硬失败 3 次自动熔断并切换渠道。' })
   ]);
   card.dataset.total = String(d.items.length);
 
