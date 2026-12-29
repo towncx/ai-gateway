@@ -76,17 +76,15 @@ src/
     db.ts           all / first / run / batch / paginate / recordUsage / getSetting / setSetting
     auth.ts         下游 Key 解析与校验（无额度与限流）
     adminAuth.ts    管理会话签发与校验、登录失败计数与回收
-    protocols.ts    渠道能力标记（chat / responses / anthropic）与「上游要求换协议」识别
-    upstream.ts     渠道选择（能力优先排序）、URL 拼接、请求构造、SSE 转发与空闲看门狗、用量解析、渠道探测
+    protocols.ts    渠道能力标记（chat / responses / anthropic；仅作后台展示，网关不再据此翻译或排序协议）
+    upstream.ts     渠道选择（priority 降序分组 + 加权随机）、URL 拼接、请求构造、SSE 转发与空闲看门狗、用量解析、渠道探测
     billing.ts      usage 提取、字符估算、缓存命中识别（仅日志）
     ratelimit.ts    管理登录失败窗口常量
     maintenance.ts  时间常量 DAY_MS
     errors.ts       ApiError 与 OpenAI 风格错误构造器
     validate.ts     入参校验（字符串、数字、枚举、JSON 对象…）
   routes/
-    openai.ts       /v1/models、/v1/* 代理、/v1/responses 与 /v1/messages 选路、请求日志
-    responses.ts    Responses ⇄ Chat 协议互转（请求翻译、响应合成、SSE 状态机）
-    anthropic.ts    Anthropic Messages ⇄ Chat 协议互转（含 count_tokens 估算与错误形状）
+    openai.ts       /v1/models、/v1/* 代理、请求日志（仅 OpenAI chat 协议）
     admin.ts        /admin/api/*（认证、总览、渠道、模型、用户、密钥、用量、设置、数据维护）
     test.ts         /admin/api/__test__/*（仅开发构建）
 migrations/         0001…0014，只增不改
@@ -107,8 +105,7 @@ client ──▶ index.ts (折叠 /v1 前缀)
         ──▶ routes/openai.handleProxy
               1. authenticate()        解析 Key（三种写法）→ sha256 → 查 api_keys + users
                                        → 状态 / 过期 / 用户状态
-              2. 白名单                 仅 chat/completions、completions、embeddings、moderations、
-                                       responses、messages
+              2. 白名单                 仅 chat/completions、completions、embeddings、moderations
               3. 解析 body              必须 application/json、必须有 model
               4. 模型启用校验           models.enabled = 1，否则 404 model_not_found
         ──▶ lib/upstream.proxyRequest
@@ -125,109 +122,17 @@ client ──▶ index.ts (折叠 /v1 前缀)
 失败路径同样写 `usage_logs`（`status_code` 为真实 HTTP 状态、`error` 为原因），便于事后排查；
 只有连鉴权都没通过的请求（没有 userId / keyId / model）不入库，避免匿名探测刷表。
 
-### 4.2 `/v1/responses`（原生优先 + 自动降级）
+### 4.2 协议支持范围
 
-Responses 是 OpenAI 新协议，上游支持程度差别很大，因此走「能原生就原生，不能就翻译」：
+本网关只对外提供 **OpenAI chat 协议**（`/v1/chat/completions`、`/v1/completions`、
+`/v1/embeddings`、`/v1/moderations`、`/v1/models`）。
 
-```
-                   channels.capabilities 含 responses ?
-                    ├─ 是 ──▶ POST {base}/responses      请求体原样透传，SSE 原样回传
-                    │         └ 旁路只读 usage（尾部窗口），不发 / 不改任何事件
-                    └─ 否 ──▶ POST {base}/chat/completions
-                              ├ 请求：instructions→system、input→messages、
-                              │        tools/tool_choice/text.format 逐个映射
-                              └ 响应：整包 → Response 对象；SSE → Responses 事件流
-```
+Responses / Anthropic 协议（`/v1/responses`、`/v1/messages`、`/v1/messages/count_tokens`）已移除：
+网关不再翻译或透传这两类协议，相关路径返回 404。渠道后台的 `capabilities` 字段（chat /
+responses / anthropic）仅作**后台展示**，不影响转发或排序 —— 所有渠道一律按 OpenAI chat
+透传。
 
-要点：
-
-* **端点覆盖**由 `proxyRequest` 的 `route` 钩子完成（`lib/upstream.ts` 的 `RouteContext` /
-  `RouteTarget`），渠道级决策，不改调度与熔断逻辑。
-* 原生渠道若返回 **404 / 405**（根本没有该端点），`fallbackOnMissingEndpoint` 让调度器
-  静默换下一个渠道，**不记为渠道故障** —— 渠道没坏，只是不认这个协议。
-* 反向兜底：渠道没标 `responses`、按 chat 翻译后被上游回「请改用 /v1/responses」时，
-  网关会用同一份原始请求**再走一次原生透传**（`upstream_rejected` + 消息含
-  `/v1/responses` 触发）。第一次是 4xx、不产生用量；标注错了也能自愈。
-* 翻译路径的用量统计口径不变：上游 chat 响应里的 `usage` 经 `extractUsage` 归一，流式照样
-  注入 `stream_options.include_usage`；原始请求的 token 数按字符估算兜底。
-* `stream: true` 时事件序列为 `response.created → response.in_progress →
-  output_item.added → content_part.added → output_text.delta* → output_text.done →
-  content_part.done → output_item.done → (function_call_arguments.delta* → .done →
-  output_item.done)* → response.completed | incomplete | failed`，每帧带单调递增的
-  `sequence_number`，`event:` 行与 `data.type` 一致。
-* `GET /v1/responses/:id` 与 `previous_response_id` 只覆盖**当前实例内存**里的最近 32 条
-  响应（按用户隔离）。取不到即 404 + `response_not_found` / `previous_response_not_found`，
-  不做跨用户可读的长期存储 —— 那需要 KV 或 D1，而这个项目承诺零额外依赖。
-
-### 4.3 `/v1/messages`（Anthropic 协议）
-
-Claude Code、Cline、Anthropic SDK 只会说 Messages 协议，而上游聚合平台大多只认
-`/chat/completions`。因此这里和 Responses 同一套思路 —— 能原生就原生，不能就翻译：
-
-```
-                   channels.capabilities 含 anthropic ?
-                    ├─ 是 ──▶ POST {base}/messages        请求体原样透传，
-                    │         认证改用 x-api-key + anthropic-version，SSE 原样回传
-                    │         └ 旁路只读 usage（message_start / message_delta 两处）
-                    └─ 否 ──▶ POST {base}/chat/completions
-                              ├ 请求：system→messages、tool_use/tool_result→tool_calls、
-                              │        image→image_url、max_tokens/stop_sequences 逐个映射
-                              └ 响应：整包 → message 对象；SSE → Anthropic 事件流
-```
-
-要点：
-
-* **认证切换**在 `buildUpstreamHeaders` 里按 `RouteTarget.auth` 决定：`x-api-key` 模式下
-  自动补 `anthropic-version`（缺省 `2023-06-01`，渠道附加头或下游请求头可覆盖）。
-* **反向兜底**同样适用：按 chat 翻译后被上游回「请改用 /v1/messages」时，用原始请求再走
-  一次原生透传（`upstream_rejected` + 消息含 `/v1/messages` 触发），第一次 4xx 不产生用量。
-* 原生流不能复用 `SSEUsageCollector`：它只用 `lastIndexOf('"usage"')` 取最后一段，会把
-  Anthropic 的 `input_tokens`（只在 `message_start` 里出现）丢掉。故 `anthropicPassthroughUsage`
-  单独解析 `message_start.message.usage` 与 `message_delta.usage` 后合并。
-* 翻译流的事件序列：`message_start → (content_block_start → content_block_delta* →
-  content_block_stop)* → message_delta → message_stop`；工具调用先收尾正文块再开
-  `tool_use` 块，`stop_reason` 由 `finish_reason` 映射（length→max_tokens、有工具→tool_use）。
-* `POST /v1/messages/count_tokens` 不做真实分词（没有 tokenizer），按请求日志估算同一套字符
-  口径返回 `{ input_tokens }` —— 客户端只用它决定是否压缩上下文。
-* 错误形状是 Anthropic 的 `{"type":"error","error":{type,message}}`（`anthropicErrorResponse`），
-  回 OpenAI 的 `{"error":{…}}` 会让 Anthropic SDK 报「unexpected response」并吞掉错误信息。
-
-### 4.3.1 协议感知路由与双向降级
-
-同一份模型可能挂在多种上游上（有的只开 `/responses`、有的只开 `/messages`、有的只开
-`chat/completions`），而下游客户端又可能用任意一种协议开口。因此协议能力参与调度，且
-**两个方向都能翻译**：
-
-```
-下游端点            渠道能力                      实际动作
-/v1/chat/completions  chat                        原样透传
-                      responses（无 chat）          改写成 /responses，响应反译回 chat.completion
-                      anthropic（无 chat/responses）改写成 /messages，响应反译回 chat.completion
-/v1/responses         responses                     原样透传（SSE 原样回传）
-                      其余                          翻译成 chat 发出，响应翻成 Responses 事件流
-/v1/messages          anthropic                     原样透传（x-api-key + anthropic-version）
-                      其余                          翻译成 chat 发出，响应翻成 Messages 事件流
-```
-
-要点：
-
-* **能力只影响顺序，不做硬筛**：`selectChannels(env, model, capability)` 把声明了该能力的
-  渠道排到前面（打标记 + 稳定排序，不破坏同优先级内的加权随机），其余渠道仍然兜底 ——
-  用户手填的能力标注可能是错的，多试一个渠道远好于误报「无可用渠道」。
-* **失败可自愈**：每个改写后的路由都带 `failover: protocolMismatch`。上游回
-  「请改用 /v1/xxx」这类 400/404/415 时，`attemptChannel` 不把错误交给调用方，而是记下
-  `skipped.push('渠道名（要求改用 /v1/responses）')` 并换下一个渠道；全部失败后的报错里
-  会附上「不接这次请求的渠道」清单，排查时一眼能看出每个上游各为什么被跳过。
-* **反向翻译的状态机**与正向共用一套吸收器：`responsesStreamToChat` /
-  `anthropicStreamToChat` 逐事件产出文本、思考、工具调用增量，流式下游边收边发，
-  非流式下游在同一个流程里聚合后返回整包（保证两条路径产出一致）。上游无视 `stream:true`
-  直接回整包 JSON 时同样能折叠 —— 这两种形状在真实中转上都会遇到。
-* **用量口径**：反译路径的 usage 从原生事件里取（Responses 的 `response.usage`、
-  Messages 的 `message_start.message.usage` + `message_delta.usage` 合并），取不到时
-  退回估算并标 `estimated`；反译函数允许返回空用量，路由层补成估算空用量再交给结算，
-  避免结算读到 `null`。
-
-### 4.4 `/v1/models`
+### 4.3 `/v1/models`
 
 鉴权后列出 `models.enabled = 1` 的模型，并再过滤掉「当前没有任何启用渠道能服务」的模型
 （存在 `allow_all_models` 的启用渠道时不过滤）。
@@ -259,11 +164,7 @@ Claude Code、Cline、Anthropic SDK 只会说 Messages 协议，而上游聚合�
 | POST | `/admin/api/maintenance/{merge,reindex}` | 会话 | 合并历史明细 / 重排编号（详见 9.3） |
 | GET | `/admin/api/maintenance/backups[/download]` | 会话 | 列出 / 下载备份表 |
 | GET | `/v1/models` | Key | 模型清单 |
-| POST | `/v1/{chat/completions,completions,embeddings,moderations}` | Key | 转发 |
-| POST | `/v1/responses` | Key | Responses API：渠道原生则透传，否则翻译成 chat 协议 |
-| GET | `/v1/responses/:id` | Key | 取回本实例内存中缓存的响应（供 store / previous_response_id） |
-| POST | `/v1/messages` | Key | Anthropic Messages：渠道原生则透传（x-api-key），否则翻译成 chat 协议 |
-| POST | `/v1/messages/count_tokens` | Key | 估算输入 token 数（字符估算，非真实分词） |
+| POST | `/v1/{chat/completions,completions,embeddings,moderations}` | Key | 转发（仅 OpenAI chat 协议） |
 | POST | `/admin/api/test-chat` | 会话 | 测试 Chat 留空 Key 时代选第一条可用密钥转发 |
 | * | `/admin/api/__test__/*` | 会话 | **只在开发构建**存在；正式构建返回 404 |
 
@@ -533,10 +434,8 @@ wrangler d1 migrations apply DB --remote             # 升级表结构
 
 ## 16. 设计取舍与已知限制
 
-- **协议覆盖**：上游只要求 OpenAI 兼容；网关对外同时提供 OpenAI Chat / Responses / Anthropic Messages 三个协议入口，内部统一翻译为上游 chat 格式。`channels.capabilities` 只影响候选排序、不做硬筛；上游回「请改用 /v1/xxx」时由 `protocolMismatch` 识别并换渠道重试，不当普通 4xx 直接返回。
-- **Responses 的服务端对话很弱**：`store` / `previous_response_id` 只覆盖当前 isolate 内存里
-  最近 32 条响应，实例换了就失效（返回 `previous_response_not_found`）。真正的服务端对话
-  需要 KV / D1 持久化，与本项目「零额外依赖」的取舍冲突；客户端带完整上下文即可无限多轮
+- **协议范围**：网关只对外提供 **OpenAI chat** 协议（`/v1/chat/completions` 等）；上游同样只要求 OpenAI 兼容。Responses / Anthropic 协议（`/v1/responses`、`/v1/messages`）已移除，相关路径返回 404。`channels.capabilities` 字段仅作后台展示，不影响转发或排序。
+- **不缓存服务端对话**：不做 Responses 服务端会话缓存（无 `GET /v1/responses/:id` 路由），客户端需自带完整上下文。
 - **合并会损失维度**：折成一行后，旧数据在日期 / 模型 / 渠道 / 用户维度上不可再分
 - **令牌存库**：管理令牌与主密钥都在 D1，D1 的访问权限等于服务器权限；需要更强隔离时在
   Worker 前挂 Cloudflare Access

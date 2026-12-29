@@ -1,6 +1,9 @@
 # 本地开发 / 测试脚本（只在本地跑，不进仓库）
 dev-scripts/
 
+# WorkBuddy 会话数据（项目本地状态，不进仓库）
+.workbuddy/
+
 # 依赖
 node_modules/
 .pnpm-store/

@@ -6,11 +6,9 @@
  *   /admin/api/*         管理 JSON API
  *   /                     公开首页（登录入口，不再自动跳转管理后台）
  *   /v1/models            模型列表（下游鉴权）
- *   /v1/responses         Responses API 入口（下游鉴权；原生透传或网关内翻译）
- *   /v1/responses/:id     按 id 取回响应（当前实例内存中缓存的最近 32 条）
  *   /v1/*                 上游代理（下游鉴权）
  *
- * 不注册定时任务：用量明细的清理、会话回收、余额刷新都有对应的管理端入口，
+ * 不注册定时任务：用量明细的清理、会话回收都有对应的管理端入口，
  * 由管理员按需触发（见 admin.ts 的 POST /maintenance/prune）。
  */
 
@@ -25,8 +23,6 @@ import { apiErrorPayload, renderSetupPage } from './lib/setup.js';
 import { errorResponse } from './lib/errors.js';
 import { adminApi } from './routes/admin.js';
 import {
-  handleCountTokens,
-  handleGetResponse,
   handleModels,
   handleProxy,
 } from './routes/openai.js';
@@ -262,24 +258,12 @@ app.get('/v1/models', (c) => handleModels(c.req.raw, c.env));
 // 容忍尾斜杠：部分客户端会拼出 /v1/models/
 app.get('/v1/models/', (c) => handleModels(c.req.raw, c.env));
 
-/*
- * 取回单条响应（Responses 的 store / previous_response_id 支撑）。
- *
- * 必须放在 app.post('/v1/*') 之前声明：Hono 先按路径模式匹配，再按方法分发，
- * 通配的 POST 捕获器不会吞掉这里的 GET。
- */
-app.get('/v1/responses/:id', (c) => handleGetResponse(c.req.raw, c.env));
-
-// Anthropic 的 token 计数探针：Claude Code 等客户端发长上下文前会先调它。
-// 必须在 app.post('/v1/*') 之前，否则会被当成普通 Messages 请求转发出去。
-app.post('/v1/messages/count_tokens', (c) => handleCountTokens(c.req.raw, c.env));
-
 app.post('/v1/*', (c) => handleProxy(c.req.raw, c.env, c.executionCtx));
 
 // 未匹配的路径给出与 OpenAI 风格一致的错误，而不是 Hono 默认的 404 文本
 app.notFound((c) => {
   const path = new URL(c.req.url).pathname;
-  // 打错的路径（漏写 /v1、多写尾斜杠、Anthropic 的 /v1/messages 等）在这里留痕
+  // 打错的路径（漏写 /v1、多写尾斜杠等）在这里留痕
   console.warn(`[404] ${c.req.method} ${path} ua="${c.req.header('user-agent') ?? ''}"`);
   return c.json(
     {

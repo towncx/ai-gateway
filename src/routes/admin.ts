@@ -403,10 +403,10 @@ interface ChannelInput {
   extra_headers: string;
   inject_usage: number;
   /**
-   * 上游支持的协议能力，空格分隔。
+   * 上游协议能力标记，空格分隔（chat / responses / anthropic）。
    *
-   * 目前只区分 `/v1/responses` 能不能原生透传：写了 `responses` 就走原生，
-   * 否则网关内翻译成 chat 协议。空串是默认值（只有 chat），与老渠道一致。
+   * 网关只对外提供 OpenAI chat 协议，该字段仅作后台展示，不再决定转发协议或排序；
+   * 所有渠道一律按 OpenAI chat 透传。空串是默认值（只有 chat），与老渠道一致。
    */
   capabilities: string;
   models: Record<string, string>;

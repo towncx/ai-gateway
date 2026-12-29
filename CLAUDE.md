@@ -1,6 +1,6 @@
 # CLAUDE.md — AI Gateway 项目指引
 
-跑在 Cloudflare Workers 上的 AI 聚合网关：单 Worker + 单 D1，把多个 OpenAI 兼容上游聚合成统一入口，对外提供 OpenAI / Responses / Anthropic Messages 协议，自带多用户密钥与内联管理后台。
+跑在 Cloudflare Workers 上的 AI 聚合网关：单 Worker + 单 D1，把多个 OpenAI 兼容上游聚合成统一入口，对外只提供 OpenAI chat 协议（Responses / Anthropic Messages 协议翻译已移除），自带多用户密钥与内联管理后台。
 
 代码注释与文档均为中文，修改时保持中文风格。
 
@@ -25,15 +25,13 @@ src/
     bootstrap.ts     checkSecrets 状态机（ok / missing / mismatch / no-db）、DEFAULT_SITE_NAME
     crypto.ts        randomToken / sha256Hex / timingSafeEqual / AES-256-GCM
     db.ts            all / first / run / batch / paginate / recordUsage / getSetting
-    protocols.ts     渠道能力（chat / responses / anthropic）与 protocolMismatch 识别
+    protocols.ts     渠道能力（chat / responses / anthropic，仅后台展示字段）与 protocolMismatch 诊断识别
     upstream.ts      渠道选择、URL/请求头构造、SSE 转发与空闲看门狗、usage 解析
     billing.ts       usage 提取、字符估算、缓存命中（仅日志）
-    responses.ts     Responses ⇄ Chat 双向翻译与 SSE 状态机（约 1500 行）
-    anthropic.ts     Anthropic Messages ⇄ Chat 双向翻译与事件流（约 1550 行）
     modelAccess.ts   API Key 的 allowed_models 判定
     ratelimit.ts（仅管理登录防爆破）/ maintenance.ts / errors.ts / validate.ts / setup.ts
   routes/
-    openai.ts        /v1/models、/v1/* 代理选路、协议降级、settleUsage
+    openai.ts        /v1/models、/v1/* 代理选路、settleUsage（仅 OpenAI chat 透传）
     admin.ts         /admin/api/* 全部管理接口（约 1800 行）
     test.ts          /admin/api/__test__/*（仅开发构建）
   home/index.html   公开首页；admin/index.html 管理后台单页（内联脚本，零外部依赖）
@@ -47,11 +45,11 @@ docs/                ARCHITECTURE.md、API_KEY_MODEL_ACCESS.md
 
 ## 修改代码时的关键规则
 
-- **协议感知选路**：`channels.capabilities` 空格分隔 `chat / responses / anthropic`，空串等价 `chat`。能力只影响候选排序，不做硬筛；下游 chat / responses / messages 三个方向都能双向翻译。上游回「请改用 /v1/xxx」时由 `protocolMismatch` 识别并换渠道重试（`failover: protocolMismatch`），不要把它当普通 4xx 直接返回给客户端。
+- **协议范围：仅 OpenAI chat**：本网关对外只提供 OpenAI chat 协议，`/v1/chat/completions`（及 `/completions`、`/embeddings`、`/moderations`）一律原样透传到上游同名端点。`channels.capabilities` 空格分隔 `chat / responses / anthropic`、空串等价 `chat`，但能力**仅作后台展示字段**：不决定转发协议、不参与候选筛选或排序、不触发协议降级或双向翻译（Responses / Anthropic 已整体移除，`src/lib/responses.ts`、`src/lib/anthropic.ts` 不存在）。上游回「请改用 /v1/xxx」时按调用方 4xx 原样回传，不要误触发渠道冷却。
 - **错误分类决定容灾**：硬状态码 401/402/403、429 以及明确的欠费/限流文案属于**渠道**故障（冷却 + 换渠道）；其余 4xx 一律视作调用方问题原样回传，不能因宽泛关键词（裸 `quota`/`authentication`/`unauthor`）误冷却渠道。404 模型不存在只换渠道、仅记 `last_error`，不累加 `fail_count` 也不冷却；网络超时、流空闲超时与 408/5xx 首次即短冷却 30s，连续失败 3 次进入指数退避；`timeout_ms` 默认 30s，是「等响应头」与「流空闲」两个上限，不是总时长。
 - **用量统计口径**：仅用于请求日志，不做金额换算或额度扣减。优先上游 `usage`，缺失才字符估算并标 `estimated=1`；`recordUsage` 只写 `usage_logs` 与按需更新 `last_used_at`，库中旧的 `cost_usd` / `quota_usd` / `used_usd` / `*_price` 列不再读写。失败请求也写日志，但连鉴权都没过的匿名请求不入库。
 - **API Key 模型授权**：`api_keys.allowed_models` 为 `NULL` 表示全部模型，JSON 数组表示白名单（`[]` 禁止全部）；不绕过模型停用、渠道可用性、到期时间等检查；越权返回 403 `model_not_allowed` 且不转发上游。
-- **D1 写入很贵**：单写者，每请求控制在 1~2 行写入；`last_used_at` 做 60 秒节流。缓存/会话/Responses 的 `store` 都只用内存，不引入 KV / R2 / DO。
+- **D1 写入很贵**：单写者，每请求控制在 1~2 行写入；`last_used_at` 做 60 秒节流。缓存/会话只用内存，不引入 KV / R2 / DO。
 - **数据约定**：时间戳一律 Unix 毫秒，界面按北京时间（UTC+8）分桶。`usage_logs.meta IS NULL` 为普通明细，非 NULL 为合并汇总行；请求数/失败数从 `meta` 的 `REQ_COUNT`/`ERR_COUNT` 还原，不用 `COUNT(*)`。
 - **HTML 内联**：`wrangler.jsonc` 用 `Text` 规则把 `**/*.html` 打进 Worker，改完两个 HTML 务必检查内联脚本语法与视图锚点。
 

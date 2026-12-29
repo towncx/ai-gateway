@@ -7,20 +7,15 @@
  *   responses   OpenAI Responses
  *   anthropic   Anthropic Messages
  *
- * 这个声明是「更强的那条路」，不是唯一的路：没声明 responses / anthropic 的渠道
- * 仍然可以是候选，由调用方把请求翻译成 chat 再翻回去。因此声明错了不会让渠道
- * 直接不可用，只是白走一趟翻译。
+ * 注意：本网关已移除 Responses / Anthropic 协议翻译，只对外提供 OpenAI chat 协议。
+ * 因此 `capabilities` 现在**仅作后台展示字段**，不决定转发协议、不参与候选筛选或
+ * 排序，也不会触发协议降级或双向翻译。声明错了不会让渠道不可用，也不会走
+ * 翻译路径 —— 一切请求都原样转发到上游 chat 端点。
  *
- * 真正的判定发生在各处 route 钩子里（见 routes/openai.ts）：
+ * `protocolMismatch` / `mentionsOtherEndpoint` 保留下来仅用于识别上游「请改用
+ * 另一个端点」的文案（在诊断日志中呈现）；它们不再参与渠道重试或降级决策。
  *
- *   * 下游 /v1/responses：渠道声明 responses → 原样打原生；否则翻译成 chat；
- *   * 下游 /v1/messages： 渠道声明 anthropic → 原样打原生；否则翻译成 chat；
- *   * 下游 chat：         渠道声明 chat → 原样打 chat；
- *                        只声明 responses / anthropic 的渠道 → 反向降级（见
- *                        responses.ts 的 toChatRequest、anthropic.ts 的同名函数）。
- *
- * 同名模型挂在协议不同的多个上游上时，能力声明决定「先试谁」，路由结果决定
- * 「能不能用」，两者都不依赖模型名 —— 这就是按渠道、而不是按模型分协议。
+ * 同名模型挂在协议不同的多个上游上时，能力声明不参与任何路由或排序决策。
  */
 
 import type { ChannelRow } from '../types.js';
@@ -110,9 +105,9 @@ export function mentionsOtherEndpoint(body: string): boolean {
 /**
  * 上游体看起来是「用错端点」时给出原因，否则 null（视为真正的调用方错误）。
  *
- * 只给协议之间的切换用：chat → responses、chat → messages 这类降级路径可能被
- * 只认原生端点的上游拒绝，拒绝理由里会点名它要哪个端点。普通的 400（参数错、
- * 内容违规）不算 —— 那种换渠道重投只会把同一个错误再吃一遍，还白花一次额度。
+ * 仅供诊断日志呈现，不再参与渠道重试或协议降级：本网关只转发 OpenAI chat，
+ * 上游若拒绝，就作为调用方 4xx 原样回传，不做翻译重试。普通的 400（参数错、
+ * 内容违规）不算 —— 那种重投只会把同一个错误再吃一遍，还白花一次请求。
  */
 export function protocolMismatch(status: number, body: string): string | null {
   if (status !== 400 && status !== 404 && status !== 415) return null;

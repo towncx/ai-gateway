@@ -30,7 +30,6 @@ import { encryptionKey } from './bootstrap.js';
 import { decryptSecret } from './crypto.js';
 import { all } from './db.js';
 import { ApiError, clientClosed, upstreamError } from './errors.js';
-import { channelProtocols } from './protocols.js';
 import type { ChannelRow, Env } from '../types.js';
 
 /**
@@ -94,16 +93,15 @@ function baseUrlKey(baseUrl: string): string {
 // ---------------------------------------------------------------- 渠道选择
 
 /**
- * @param requireCapability 只保留声明了该能力的渠道（可选）。
+ * 选渠道：从启用、未冷却、能服务该模型的渠道里，按 priority 分组后做加权随机排序。
  *
- * 协议感知调度的第一层：下游要 Claude / Responses 原生时，明确标了这份能力的渠道
- * 排在前面优先尝试。第二层在路由钩子里 —— 剩余渠道里还能走翻译的也要被算作候选，
- * 否则「同一模型、上游各说一种协议」时会白白报没有可用渠道。
+ * 能力声明（channels.capabilities）不再参与筛选或排序 —— 本网关只对外提供
+ * OpenAI chat，一切请求都原样转发到上游 chat 端点（Responses / Anthropic 协议
+ * 翻译已移除），capabilities 仅保留为后台展示字段。
  */
 export async function selectChannels(
   env: Env,
   model: string,
-  requireCapability?: string,
 ): Promise<ChannelCandidate[]> {
   const now = Date.now();
   // 候选渠道在 SQL 里就筛掉：渠道多时（几十个上游）只有真正支持该模型的那几个会被读出来，
@@ -122,21 +120,11 @@ export async function selectChannels(
   if (channels.length === 0) return [];
 
   /*
-   * 能力优先：声明了该协议的渠道放前面。能力只影响「先试谁」，不影响可用性判断，
-   * 最终能否服务由路由钩子按渠道逐个判定（见 protocols.ts）。
-   *
-   * 注意这里用「打标记 + 稳定排序」而不是 sort 内的比较器直接减：priority 的分组
-   * 排序在下面还会按 priority 重排一次，若在这里把同 priority 的渠道顺序打乱成
-   * 两极，weightedShuffle 之前就已经少了随机性。先标记，再连同优先标志一起分组。
+   * 注意：不再做能力优先排序 —— 本网关只转发 OpenAI chat，capabilities 不参与
+   * 候选筛选或排序，渠道直接按 SQL 的 priority DESC, id ASC 顺序进入下面的分组。
+   * 分组排序会按 priority 再重排一次（同 priority 组内做加权随机），因此这里的
+   * 顺序只影响组内稳定性，不影响可用性判断。
    */
-  const preferred =
-    requireCapability === undefined
-      ? channels
-      : [...channels]
-          .map((channel) => ({ channel, fits: channelProtocols(channel).has(requireCapability) }))
-          .sort((a, b) => (a.fits === b.fits ? 0 : a.fits ? -1 : 1))
-          .map((entry) => entry.channel);
-
   const mappings = await all<{ channel_id: number; upstream_model: string }>(
     env.DB.prepare('SELECT channel_id, upstream_model FROM channel_models WHERE model = ?').bind(
       model,
@@ -146,7 +134,7 @@ export async function selectChannels(
   for (const m of mappings) mapping.set(m.channel_id, m.upstream_model);
 
   const candidates: ChannelCandidate[] = [];
-  for (const channel of preferred) {
+  for (const channel of channels) {
     const mapped = mapping.get(channel.id);
     if (mapped) {
       candidates.push({ channel, upstreamModel: mapped });
@@ -660,18 +648,11 @@ export interface ProxyOptions {
   /**
    * 上游端点解析器：返回实际要打的路径与对应的请求体。
    *
-   * 用于「同一协议有两种打法的上游」（例如 /v1/responses 原生透传，或降级成
-   * /chat/completions 再翻译）。返回 null 表示该渠道用不了这次请求 —— 常见的
-   * 是上游没有 responses 端点（404），此时直接换下一个渠道，不被计成渠道故障。
+   * 本网关只对外提供 OpenAI chat：`route` 把请求原样转发到上游 chat 端点
+   * （见 routes/openai.ts 的 chatRoute），不再做 Responses / Anthropic 协议
+   * 翻译，也不会因为能力声明而换协议或降级。
    */
   route?: (ctx: RouteContext) => RouteTarget | null;
-  /**
-   * 下游协议需要的能力（'responses' / 'anthropic' ……）。
-   *
-   * 标明之后：声明了这份能力的渠道优先尝试（能力感知的渠道路由），
-   * 剩余渠道再交给 route 钩子逐个体检，能翻译的照样是候选。
-   */
-  capability?: string;
 }
 
 export interface RouteContext {
@@ -724,7 +705,7 @@ export interface ProxyOutcome {
 }
 
 export async function proxyRequest(env: Env, opts: ProxyOptions): Promise<ProxyOutcome> {
-  const candidates = await selectChannels(env, opts.model, opts.capability);
+  const candidates = await selectChannels(env, opts.model);
   if (candidates.length === 0) {
     throw upstreamError(`没有可用渠道支持模型「${opts.model}」，请检查渠道配置与模型映射`);
   }
