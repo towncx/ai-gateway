@@ -679,7 +679,6 @@
     .t-channels .ch-name-main { max-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .t-channels th:nth-child(4), .t-channels td:nth-child(4),
     .t-channels th:nth-child(5), .t-channels td:nth-child(5),
-    .t-channels th:nth-child(6), .t-channels td:nth-child(6),
     .t-models th:nth-child(2), .t-models td:nth-child(2),
     .t-models th:nth-child(7), .t-models td:nth-child(7),
     .t-models th:nth-child(8), .t-models td:nth-child(8),
@@ -772,11 +771,10 @@
     .table-wrap .t-channels td:nth-child(4) { grid-area:3 / 1 / 4 / 4; }
     .table-wrap .t-channels td:nth-child(5) { grid-area:3 / 4 / 4 / 7; }
     .table-wrap .t-channels td:nth-child(6) { grid-area:4 / 1 / 5 / 7; }
-    .table-wrap .t-channels td:nth-child(7) { grid-area:5 / 1 / 6 / 7; }
     .table-wrap .t-channels td:nth-child(1)::before,
     .table-wrap .t-channels td:nth-child(2)::before,
     .table-wrap .t-channels td:nth-child(3)::before { content:none; }
-    .table-wrap .t-channels td:nth-child(5)::before { content:'优先级'; }
+    .table-wrap .t-channels td:nth-child(4)::before { content:'优先级'; }
     .table-wrap .t-channels td:nth-child(1) .ch-cell { flex:1; min-width:0; }
     .table-wrap .t-channels .ch-name-main { max-width:none; white-space:normal; font-size:12.5px; }
     .table-wrap .t-channels td:nth-child(2) > .mono {
@@ -785,7 +783,7 @@
     }
     .table-wrap .t-channels td:nth-child(2) .tag { margin-top:0 !important; }
     .table-wrap .t-channels .mapping-chip { max-width:100%; font-size:11px; }
-    .table-wrap .t-channels td:nth-child(7) .inline { flex:1; min-width:0; gap:6px; }
+    .table-wrap .t-channels td:nth-child(6) .inline { flex:1; min-width:0; gap:6px; }
 
     .table-wrap .t-models tr { grid-template-columns:repeat(6,minmax(0,1fr)); }
     .table-wrap .t-models td:nth-child(1) { grid-area:1 / 1 / 2 / 5; }
@@ -1413,8 +1411,8 @@ const SKELETONS = {
       ]),
       el('div', { class: 'sk', style: 'width:72%;height:12px;margin-bottom:14px' }),
       skeletonTable('t-channels', [
-        ['20%', '渠道'], ['16%', '上游地址'], ['10%', '状态'], ['12%', '余额'],
-        ['14%', '优先级 / 权重'], ['16%', '模型映射'], ['14%', '操作']
+        ['22%', '渠道'], ['18%', '上游地址'], ['12%', '状态'],
+        ['14%', '优先级 / 权重'], ['20%', '模型映射'], ['14%', '操作']
       ], 5, true)
     ])
   ]),
@@ -1842,7 +1840,6 @@ viewHandlers.channels = async () => {
   card.appendChild(el('div', { class: 'table-wrap compact' }, el('table', { class: 't-channels' }, [
     el('thead', {}, el('tr', {}, [
       el('th', { text: '渠道' }), el('th', { text: '上游地址' }), el('th', { text: '状态' }),
-      el('th', { text: '余额' }),
       el('th', { text: '优先级 / 权重' }), el('th', { text: '模型映射' }), el('th', { text: '操作' })
     ])),
     el('tbody', {}, d.items.map((ch) => channelRow(ch)))
@@ -1885,7 +1882,6 @@ function channelRow(ch) {
       ch.allow_all_models ? el('span', { class: 'tag tag-sm accent', text: '透传全部' }) : null,
       protocolLabel(ch) ? el('span', { class: 'tag tag-sm', text: protocolLabel(ch) }) : null
     ])),
-    el('td', { class: 'cell-balance' }, balanceCell(ch)),
     el('td', {}, el('div', { class: 'mono', text: ch.priority + ' / ' + ch.weight })),
     el('td', {}, mapping.length === 0
       ? el('span', { class: 'dim', text: '未配置' })
@@ -1898,28 +1894,6 @@ function channelRow(ch) {
         ).concat(mapping.length > 2 ? [el('span', { class: 'mapping-more', text: '+' + (mapping.length - 2) + ' 条' })] : []))),
     el('td', { class: 'actions' }, el('div', { class: 'inline' }, [
       el('button', { class: 'ghost sm', text: '测试', onclick: () => testChannel(ch) }),
-      el('button', { class: 'ghost sm', text: '查余额', onclick: async (e) => {
-        const btn = e.target;
-        btn.disabled = true;
-        btn.textContent = '查询中…';
-        try {
-          const r = await api('/channels/' + ch.id + '/balance', { method: 'POST' });
-          toast(r.ok ? (r.message || '已更新余额') : (r.message || '未能获取余额'), r.ok ? 'ok' : 'err');
-          ch.balance_amount = r.ok ? (r.amount ?? null) : null;
-          ch.balance_currency = r.ok ? r.currency : null;
-          ch.balance_error = r.ok ? null : String(r.message || '查询失败');
-          ch.balance_checked_at = Date.now();
-          const row = btn.closest('tr');
-          const cell = row && row.querySelector('td.cell-balance');
-          if (cell) cell.replaceChildren(balanceCell(ch));
-          btn.disabled = false;
-          btn.textContent = '查余额';
-        } catch (err) {
-          toast(err.message, 'err');
-          btn.disabled = false;
-          btn.textContent = '查余额';
-        }
-      } }),
       el('button', { class: 'ghost sm', text: '编辑', onclick: (e) => channelDialog(ch, e.currentTarget.closest('tr')) }),
       (ch.cooldown_until > now || ch.fail_count > 0)
         ? el('button', { class: 'ghost sm', text: '解除熔断', onclick: async (e) => {
@@ -1945,42 +1919,6 @@ function channelRow(ch) {
         } catch (err) { toast(err.message, 'err'); }
       } })
     ]))
-  ]);
-}
-
-function balanceText(amount, currency) {
-  const n = Number(amount || 0);
-  const sym = currency === 'USD' ? '$' : '';
-  const a = Math.abs(n);
-  let num;
-  if (a >= 1e6) num = (n / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'M';
-  else if (a >= 1e3) {
-    const k = (n / 1e3).toFixed(1).replace(/\.?0+$/, '');
-    num = (sym + k + 'k').length <= 6 ? k + 'k' : Math.round(n / 1e3) + 'k';
-  } else if (a >= 1) num = n.toFixed(2).replace(/\.?0+$/, '');
-  else num = n.toFixed(4).replace(/\.?0+$/, '');
-  const out = sym + num;
-  return out.length > 6 ? out.slice(0, 6) : out;
-}
-
-function balanceCell(ch) {
-  if (ch.balance_amount == null && !ch.balance_error) {
-    return el('span', { class: 'dim', text: '未查询' });
-  }
-  if (ch.balance_amount == null) {
-    const msg = String(ch.balance_error || '查询失败');
-    return el('div', { class: 'dim truncate', text: msg.length > 6 ? msg.slice(0, 6) : msg, title: ch.balance_error });
-  }
-  const amount = Number(ch.balance_amount);
-  const currency = ch.balance_currency || '';
-  const full = (currency === 'USD' ? '$' : '') + amount.toFixed(2) + (currency && currency !== 'USD' ? ' ' + currency : '');
-  return el('div', {}, [
-    el('span', {
-      class: amount < 1 ? 'tag err' : 'tag ok',
-      text: balanceText(amount, currency),
-      title: full + (ch.balance_error ? ' · ' + ch.balance_error : '')
-    }),
-    ch.balance_checked_at ? el('div', { class: 'cell-sub', text: fmtAgo(ch.balance_checked_at) }) : null
   ]);
 }
 

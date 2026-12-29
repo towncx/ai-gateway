@@ -34,11 +34,6 @@ import { parseAllowedModels, validateAllowedModels } from '../lib/modelAccess.js
 import { normalizeCapabilities } from '../lib/protocols.js';
 import { probeModels } from '../lib/upstream.js';
 import {
-  fetchChannelBalance,
-  refreshStaleBalances,
-  saveChannelBalance,
-} from '../lib/upstreamBalance.js';
-import {
   asBool,
   asEnum,
   asId,
@@ -612,10 +607,6 @@ adminApi.get('/channels', async (c) => {
       fail_count: row.fail_count,
       last_error: row.last_error,
       last_ok_at: row.last_ok_at,
-      balance_amount: row.balance_amount ?? null,
-      balance_currency: row.balance_currency ?? null,
-      balance_checked_at: row.balance_checked_at ?? null,
-      balance_error: row.balance_error ?? null,
       created_at: row.created_at,
       updated_at: row.updated_at,
       models: byChannel.get(row.id) ?? {},
@@ -749,31 +740,6 @@ adminApi.post('/channels/:id/reset', async (c) => {
     ).bind(Date.now(), id),
   );
   return c.json({ ok: true });
-});
-
-/**
- * 批量刷新渠道余额。
- *
- * 按「最久未查」轮转，单次有上限：每个渠道最多试 3 个候选地址，而免费版每次调用的
- * 子请求上限是 50，渠道多时必须分批，不能一次全刷。
- */
-adminApi.post('/channels/balances/refresh', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-  const limit = asNumber(body.limit, 'limit', { min: 1, max: 10, fallback: 5 });
-  const results = await refreshStaleBalances(c.env, limit, 0, true);
-  return c.json({ ok: true, checked: results.length, results });
-});
-
-/** 查询并保存单个渠道的余额（仅用于展示，不参与路由） */
-adminApi.post('/channels/:id/balance', async (c) => {
-  const env = c.env;
-  const id = asId(c.req.param('id'));
-  const channel = await first<ChannelRow>(env.DB.prepare('SELECT * FROM channels WHERE id = ?').bind(id));
-  if (!channel) throw notFound('渠道不存在');
-
-  const result = await fetchChannelBalance(channel, env);
-  await saveChannelBalance(env, id, result);
-  return c.json(result);
 });
 
 /** 真实调用上游 /models 验证连通性，结果不落库（复用保存前的探测逻辑） */

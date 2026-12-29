@@ -243,30 +243,6 @@ export function computeCost(model: ModelRow | null, usage: TokenUsage): number {
   return Math.round(cost * 1e8) / 1e8;
 }
 
-/** 请求没写 max_tokens 时，预扣输出费用所用的兜底上限 */
-const DEFAULT_MAX_COMPLETION_TOKENS = 4096;
-
-/**
- * 估算一次请求最多可能花多少，用于额度预扣。
- *
- * 输入按请求体估算；输出取请求里的 max_tokens / max_completion_tokens，缺失时按
- * DEFAULT_MAX_COMPLETION_TOKENS 兜底。预扣宁可多算一点 —— 多扣的部分会在结算时退回，
- * 而少扣会让并发请求都以为自己还付得起。
- */
-export function estimateRequestCost(model: ModelRow | null, body: Record<string, unknown>): number {
-  if (!model) return 0;
-  const promptTokens = estimateTokensFromBody(body);
-  const declaredMax = num(body.max_tokens) || num(body.max_completion_tokens);
-  const completionTokens = declaredMax > 0 ? declaredMax : DEFAULT_MAX_COMPLETION_TOKENS;
-  return computeCost(model, {
-    promptTokens,
-    completionTokens,
-    totalTokens: promptTokens + completionTokens,
-    cachedTokens: 0,
-    estimated: true,
-  });
-}
-
 /** 从非流式响应体里提取模型返回的文本，用于估算 token */
 export function extractTextFromCompletion(body: unknown): string {
   if (!body || typeof body !== 'object') return '';

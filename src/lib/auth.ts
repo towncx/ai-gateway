@@ -75,6 +75,10 @@ export async function authenticate(request: Request, env: Env): Promise<AuthResu
  * Key 自身额度优先，未设置时跟随用户额度；两者都为 0 表示不限。
  * 额度用尽返回 429（与 OpenAI 的 insufficient_quota 行为一致），而非 403，
  * 这样下游 SDK 的退避重试逻辑能正确识别。
+ *
+ * 只在请求进入时检查一次，不做转发前预扣：实际花费在响应结束后由 recordUsage
+ * 按上游 usage 一次性累加。并发请求可能短暂超过额度，但绝不会因为估算上限
+ * 误拒本可以完成的请求，也不会出现失败请求预扣滞留。
  */
 function assertQuota(key: { quota_usd: number; used_usd: number }, user: UserRow): void {
   if (key.quota_usd > 0 && key.used_usd >= key.quota_usd) {
@@ -83,60 +87,4 @@ function assertQuota(key: { quota_usd: number; used_usd: number }, user: UserRow
   if (user.quota_usd > 0 && user.used_usd >= user.quota_usd) {
     throw quotaExceeded('该账号额度已用尽');
   }
-}
-
-/**
- * 额度预扣，返回实际扣掉的金额（没扣则为 0）。
- *
- * `assertQuota` 是「先查后扣」—— 并发请求都会看到同一个 used_usd 并全部放行。这里在
- * 转发前用一条带条件的 UPDATE 原子扣掉估算上限，实际花费在结算时补差额（见 recordUsage）。
- * 只有配了有限额度的一方才预扣，额度为 0（不限）的走原路径，不增加任何写入。
- *
- * 取舍：预扣与结算之间 Worker 被回收，这笔钱会留在账上 —— 范围由估算上限兜住。
- */
-export async function reserveQuota(
-  env: Env,
-  key: { id: number; quota_usd: number },
-  user: { id: number; quota_usd: number },
-  amount: number,
-): Promise<number> {
-  if (amount <= 0) return 0;
-  const needUser = user.quota_usd > 0;
-  const needKey = key.quota_usd > 0;
-  // 必须返回 0 而不是 amount：调用方按「实际花费 − 返回值」记账，谎报会减去一笔
-  // 从未加过的钱，账面直接变负
-  if (!needUser && !needKey) return 0;
-
-  const now = Date.now();
-
-  if (needUser) {
-    const res = await env.DB.prepare(
-      `UPDATE users SET used_usd = used_usd + ?, updated_at = ?
-        WHERE id = ? AND (quota_usd = 0 OR used_usd + ? <= quota_usd)`,
-    )
-      .bind(amount, now, user.id, amount)
-      .run();
-    if ((res.meta?.changes ?? 0) !== 1) throw quotaExceeded('该账号额度已用尽');
-  }
-
-  if (needKey) {
-    const res = await env.DB.prepare(
-      `UPDATE api_keys SET used_usd = used_usd + ?
-        WHERE id = ? AND (quota_usd = 0 OR used_usd + ? <= quota_usd)`,
-    )
-      .bind(amount, key.id, amount)
-      .run();
-    if ((res.meta?.changes ?? 0) !== 1) {
-      // 用户那侧已经扣掉了，这里失败必须退回
-      if (needUser) {
-        await env.DB.prepare('UPDATE users SET used_usd = used_usd - ?, updated_at = ? WHERE id = ?')
-          .bind(amount, now, user.id)
-          .run()
-          .catch(() => undefined);
-      }
-      throw quotaExceeded('该 API Key 额度已用尽');
-    }
-  }
-
-  return amount;
 }

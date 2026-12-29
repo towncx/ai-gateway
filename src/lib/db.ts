@@ -105,24 +105,24 @@ export async function recordUsage(db: D1Database, entry: UsageEntry): Promise<vo
 
   const now = Date.now();
 
-  // 预扣时已加过一次，这里只补差额（为负即退回多扣的部分）
-  const delta = entry.costUsd - (entry.reservedUsd ?? 0);
+  // 无预扣：请求结束时按实际花费一次性累加
+  const cost = entry.costUsd;
 
-  if (entry.userId != null && delta !== 0) {
+  if (entry.userId != null && cost !== 0) {
     stmts.push(
       db
         .prepare('UPDATE users SET used_usd = used_usd + ?, updated_at = ? WHERE id = ?')
-        .bind(delta, now, entry.userId),
+        .bind(cost, now, entry.userId),
     );
   }
 
   if (entry.keyId != null) {
-    if (delta !== 0) {
+    if (cost !== 0) {
       // used_usd 与 last_used_at 本来就是同一行，合成一条语句，少一次写入
       stmts.push(
         db
           .prepare('UPDATE api_keys SET used_usd = used_usd + ?, last_used_at = ? WHERE id = ?')
-          .bind(delta, now, entry.keyId),
+          .bind(cost, now, entry.keyId),
       );
     } else if (entry.touchKey !== false) {
       stmts.push(db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').bind(now, entry.keyId));

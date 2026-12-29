@@ -8,10 +8,10 @@
  *   * 协议适配：/v1/responses 允许「原生优先、自动降级」—— 渠道支持上游 /responses
  *     就原样转发，不支持就在网关内翻译成 /chat/completions 再翻回来（见 lib/responses.ts）。
  *
- * 转发前统一做三件事：鉴权、模型白名单校验、用量结算。
+ * 转发前做鉴权与模型白名单校验，响应结束后按实际用量结算。
  */
 
-import { authenticate, reserveQuota } from '../lib/auth.js';
+import { authenticate } from '../lib/auth.js';
 import {
   ANTHROPIC_VERSION,
   anthropicErrorResponse,
@@ -26,7 +26,6 @@ import {
 import {
   computeCost,
   emptyUsage,
-  estimateRequestCost,
   estimateTokensFromBody,
   type TokenUsage,
 } from '../lib/billing.js';
@@ -123,7 +122,7 @@ export async function handleModels(request: Request, env: Env): Promise<Response
  * `POST /v1/messages/count_tokens`
  *
  * Anthropic SDK / Claude Code 在发送长上下文前会先探一次 token 数。这里不做
- * 真实分词（没有 tokenizer），按与计费预扣同一套估算（billing.estimateTokens）
+ * 真实分词（没有 tokenizer），按与计费估算同一套口径（billing.estimateTokens）
  * 给个数 —— 客户端只用它来决定是否压缩上下文，误差不影响正确性。
  */
 export async function handleCountTokens(request: Request, env: Env): Promise<Response> {
@@ -301,7 +300,6 @@ export async function handleProxy(
   let channelId: number | null = null;
   let upstreamModel: string | null = null;
   let stream = 0;
-  let reservedUsd = 0;
   /** 本次请求是否是 Anthropic Messages —— 出错时要按 Anthropic 的格式回 */
   let isMessagesRequest = false;
 
@@ -397,9 +395,6 @@ export async function handleProxy(
         'model',
       );
     }
-
-    // 用返回值而不是估算值：结算按「实际扣了多少」回补，见 recordUsage 的 delta
-    reservedUsd = await reserveQuota(env, auth.key, auth.user, estimateRequestCost(modelRow, body));
 
     /*
      * 上游拿到的是「历史 + 本次 input」拼好的消息。为了把响应缓存起来供
@@ -604,7 +599,6 @@ export async function handleProxy(
         touchKey,
         modelRow,
         body,
-        reservedUsd,
       }),
     );
 
@@ -637,7 +631,6 @@ export async function handleProxy(
           statusCode: status,
           stream,
           touchKey,
-          reservedUsd,
           error: err instanceof Error ? err.message.slice(0, 500) : String(err).slice(0, 500),
           ip,
           ua,
@@ -896,8 +889,6 @@ interface SettleContext {
   touchKey: boolean;
   modelRow: ModelRow;
   body: Record<string, unknown>;
-  /** 转发前预扣的额度，结算时按差额多退少补 */
-  reservedUsd: number;
 }
 
 async function settleUsage(
@@ -950,7 +941,6 @@ async function settleUsage(
     ip: c.ip,
     ua: c.ua,
     touchKey: c.touchKey,
-    reservedUsd: c.reservedUsd,
   };
 
   await recordUsage(env.DB, entry).catch(() => undefined);

@@ -74,11 +74,10 @@ src/
     bootstrap.ts    密钥状态检查（checkSecrets）：缺哪个 Secret、主密钥是否与库中数据匹配
     crypto.ts       randomToken / sha256Hex / timingSafeEqual / AES-256-GCM encrypt·decrypt
     db.ts           all / first / run / batch / paginate / recordUsage / getSetting / setSetting
-    auth.ts         下游 Key 解析与校验、额度检查、原子预扣 reserveQuota
+    auth.ts         下游 Key 解析与校验、额度检查（无预扣）
     adminAuth.ts    管理会话签发与校验、登录失败计数与回收
     protocols.ts    渠道能力标记（chat / responses / anthropic）与「上游要求换协议」识别
     upstream.ts     渠道选择（能力优先排序）、URL 拼接、请求构造、SSE 转发与空闲看门狗、用量解析、渠道探测
-    upstreamBalance.ts  上游余额查询（DeepSeek / OpenRouter / Moonshot / 硅基流动 / 通用约定）
     billing.ts      usage 提取、字符估算、缓存命中识别、computeCost
     ratelimit.ts    RPM 内存限流、登录失败窗口常量
     maintenance.ts  时间常量 DAY_MS
@@ -98,7 +97,7 @@ dev-scripts/        本地开发与测试脚本（已 gitignore，不进仓库�
 ```
 
 模块依赖是单向的：`routes/* → lib/* → types.ts`；`lib/bootstrap.ts` 被 `adminAuth`、`upstream`、
-`upstreamBalance`、`admin` 复用，是密钥的唯一来源。
+`admin` 复用，是密钥的唯一来源。
 
 ## 4. 请求链路
 
@@ -113,15 +112,14 @@ client ──▶ index.ts (折叠 /v1 前缀)
                                        responses、messages
               3. 解析 body              必须 application/json、必须有 model
               4. 模型启用校验           models.enabled = 1，否则 404 model_not_found
-              5. reserveQuota()        按「输入估算 + 输出上限」原子预扣（仅有限额度时）
         ──▶ lib/upstream.proxyRequest
-              6. selectChannels()      有映射的渠道 ∪ allow_all_models 渠道；priority 分组 + 加权随机
-              7. buildUpstreamUrl()    base_url 无路径补 /v1；有路径原样拼接
-              8. fetch 上游            timeout_ms = 等响应头的上限；失败按分类换渠道
-              9. 流式：边读边下发 + 空闲看门狗；顺带解析 usage 与估算字符数
+              5. selectChannels()      有映射的渠道 ∪ allow_all_models 渠道；priority 分组 + 加权随机
+              6. buildUpstreamUrl()    base_url 无路径补 /v1；有路径原样拼接
+              7. fetch 上游            timeout_ms = 等响应头的上限；失败按分类换渠道
+              8. 流式：边读边下发 + 空闲看门狗；顺带解析 usage 与估算字符数
         ──▶ 回给客户端（带 x-request-id / x-gateway-channel / x-gateway-attempts）
         ──▶ ctx.waitUntil(settleUsage)
-             10. 取 usage（真实或估算）→ computeCost → recordUsage()
+              9. 取 usage（真实或估算）→ computeCost → recordUsage()
                  batch: INSERT usage_logs + UPDATE users.used_usd + UPDATE api_keys（合并 last_used_at）
 ```
 
@@ -190,8 +188,8 @@ Claude Code、Cline、Anthropic SDK 只会说 Messages 协议，而上游聚合�
 * 翻译流的事件序列：`message_start → (content_block_start → content_block_delta* →
   content_block_stop)* → message_delta → message_stop`；工具调用先收尾正文块再开
   `tool_use` 块，`stop_reason` 由 `finish_reason` 映射（length→max_tokens、有工具→tool_use）。
-* `POST /v1/messages/count_tokens` 不做真实分词（没有 tokenizer），按计费预扣同一套字符
-  估算返回 `{ input_tokens }` —— 客户端只用它决定是否压缩上下文。
+* `POST /v1/messages/count_tokens` 不做真实分词（没有 tokenizer），按计费估算同一套字符
+  口径返回 `{ input_tokens }` —— 客户端只用它决定是否压缩上下文。
 * 错误形状是 Anthropic 的 `{"type":"error","error":{type,message}}`（`anthropicErrorResponse`），
   回 OpenAI 的 `{"error":{…}}` 会让 Anthropic SDK 报「unexpected response」并吞掉错误信息。
 
@@ -255,8 +253,7 @@ Claude Code、Cline、Anthropic SDK 只会说 Messages 协议，而上游聚合�
 | GET | `/admin/api/dashboard` | 会话 | 总览：区间汇总、日趋势、渠道 / 用户分布、最近明细 |
 | POST | `/admin/api/channels/probe` | 会话 | 用填入的地址与密钥探测上游 `/models` |
 | GET/POST/PUT/DELETE | `/admin/api/channels[/:id]` | 会话 | 渠道 CRUD |
-| POST | `/admin/api/channels/:id/{status,reset,balance,test}` | 会话 | 启停 / 解除熔断 / 查余额 / 连通性测试 |
-| POST | `/admin/api/channels/balances/refresh` | 会话 | 批量刷新最久未查询的余额 |
+| POST | `/admin/api/channels/:id/{status,reset,test}` | 会话 | 启停 / 解除熔断 / 连通性测试 |
 | GET/POST/PUT/DELETE | `/admin/api/models[/:id]` | 会话 | 对外模型与定价 |
 | POST | `/admin/api/models/status`, `/models/:id/status` | 会话 | 单个 / 批量启停 |
 | GET/POST/PUT/DELETE | `/admin/api/users[/:id]` | 会话 | 下游用户 |
@@ -364,11 +361,10 @@ cost = (prompt − cached) × prompt_price + cached × (cache_hit_price ?? promp
 
 | 机制 | 位置 | 性质 |
 |---|---|---|
-| 额度（美元） | D1 `users.used_usd` / `api_keys.used_usd` | **硬闸门**：条件 UPDATE 原子预扣，扣不下立刻 429 |
-| 预扣金额 | `estimateRequestCost` = 输入估算 + `max_tokens`（缺省 4096） | 结算时按「实际 − 预扣」补差额，多扣退回 |
+| 额度（美元） | D1 `users.used_usd` / `api_keys.used_usd` | 进入时检查 `used_usd >= quota_usd`，用尽立刻 429；响应结束后按实际花费累加，不做预扣 |
 | RPM | 每个 isolate 的内存 Map | **软限**：实际放行 ≈ 配置值 × isolate 数，用于防打爆上游 |
 
-额度两级：Key 有额度时以 Key 为准，否则跟随用户；都为 0 表示不限，此时不做预扣、不加写入。
+额度两级：Key 有额度时以 Key 为准，否则跟随用户；都为 0 表示不限。无预扣意味着并发请求可能短暂超额，但不会因估算上限误拒请求。
 
 ## 9. 数据模型
 
@@ -379,7 +375,7 @@ cost = (prompt − cached) × prompt_price + cached × (cache_hit_price ?? promp
 | `settings` | `key`, `value` | 键值配置：`site_name`、`__key_check`（主密钥校验值）、`admin_token_rotated_at` |
 | `users` | `quota_usd`, `used_usd`, `rpm_limit`, `status` | 下游用户；额度 0 = 不限 |
 | `api_keys` | `key_hash`(UNIQUE), `user_id`, `quota_usd`, `used_usd`, `rpm_limit`, `expires_at`, `last_used_at` | 下游密钥 |
-| `channels` | `base_url`, `api_key_enc`, `priority`, `weight`, `allow_all_models`, `cooldown_until`, `fail_count`, `timeout_ms`, `extra_headers`, `inject_usage`, `balance_*` | 上游渠道 |
+| `channels` | `base_url`, `api_key_enc`, `priority`, `weight`, `allow_all_models`, `cooldown_until`, `fail_count`, `timeout_ms`, `extra_headers`, `inject_usage` | 上游渠道 |
 | `channel_models` | `channel_id`, `model`, `upstream_model` | 下游模型名 → 上游模型名 |
 | `models` | `id`, `enabled`, `prompt_price`, `completion_price`, `cache_hit_price` | 对外模型与定价 |
 | `usage_logs` | `ts`, `request_id`, `user_id`, `key_id`, `channel_id`, `model`, `*_tokens`, `cached_tokens`, `cost_usd`, `estimated`, `status_code`, `error`, `ip`, `ua`, `meta` | 用量明细与汇总行 |
@@ -392,9 +388,9 @@ cost = (prompt − cached) × prompt_price + cached × (cache_hit_price ?? promp
 ### 9.2 每次代理请求的写入
 
 ```
-INSERT usage_logs                    1 行
-UPDATE users   SET used_usd += delta 1 行（delta = 实际 − 预扣，为 0 时跳过）
-UPDATE api_keys SET used_usd += delta, last_used_at = ?   1 行（两者合并）
+INSERT usage_logs                      1 行
+UPDATE users   SET used_usd += cost    1 行（cost = 实际花费，为 0 时跳过）
+UPDATE api_keys SET used_usd += cost, last_used_at = ?   1 行（两者合并）
 ```
 
 `last_used_at` 在零费用的请求里也会节流（距上次不足 60 秒不写）。
@@ -524,7 +520,7 @@ npm run check:inline      # 只检查两个 HTML 的内联脚本
 | `test.mjs` | 总入口，按顺序跑下表全部环节 |
 | `inline-check.mjs` | 两个 HTML 的内联脚本语法、视图定义与功能锚点 |
 | `check-deploy-config.mjs` | 用模拟库 ID 验证 `buildDeployConfig()` 生成的配置（不联网） |
-| `e2e.mjs` | 鉴权、路径兼容、CORS、余额、调度、计费、流式语义、并发预扣、设置与令牌轮换 |
+| `e2e.mjs` | 鉴权、路径兼容、CORS、余额、调度、计费、流式语义、设置与令牌轮换 |
 | `e2e-channels.mjs` | 优先级、故障转移、熔断恢复、透传、请求头过滤 |
 | `e2e-maintenance.mjs` | 合并 / 重排 / 备份 / 会话清理 |
 | `e2e-ui.mjs` | 无头浏览器驱动真实界面（需本机有 Chrome / Edge） |
@@ -558,7 +554,6 @@ wrangler d1 migrations apply DB --remote             # 升级表结构
   最近 32 条响应，实例换了就失效（返回 `previous_response_not_found`）。真正的服务端对话
   需要 KV / D1 持久化，与本项目「零额外依赖」的取舍冲突；客户端带完整上下文即可无限多轮
 - **RPM 是软限**：内存计数，多 isolate 下会放大；要精确限流需引入 Durable Objects（本项目刻意不引入）
-- **预扣可能残留**：Worker 在预扣与结算之间被回收时，预扣金额会留在账上（由估算上限兜住）
 - **合并会损失维度**：折成一行后，旧数据在日期 / 模型 / 渠道 / 用户维度上不可再分
 - **令牌存库**：管理令牌与主密钥都在 D1，D1 的访问权限等于服务器权限；需要更强隔离时在
   Worker 前挂 Cloudflare Access

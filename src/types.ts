@@ -75,12 +75,6 @@ export interface ChannelRow {
   fail_count: number;
   last_error: string | null;
   last_ok_at: number | null;
-  /** 最近一次查询到的上游余额（保留上游币种，仅用于展示） */
-  balance_amount: number | null;
-  balance_currency: string | null;
-  balance_checked_at: number | null;
-  /** 最近一次余额查询失败的原因 */
-  balance_error: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -131,6 +125,4 @@ export interface UsageEntry {
    * 距上次写入不足一分钟时传 false；省略视为 true（保持默认行为）。
    */
   touchKey?: boolean;
-  /** 已预扣的额度（美元）。结算只补「实际花费 − 该值」的差额，须与 reserveQuota 返回值一致 */
-  reservedUsd?: number;
 }
